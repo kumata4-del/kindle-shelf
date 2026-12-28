@@ -660,10 +660,15 @@ def data(tab):
     page.get_by_text('末尾を確かめて読む').click()
     tab.toast('新着 5 冊を追加、既存 55 冊')
     tab.check(not [cut for cut in page.evaluate('cuts') if cut[0] < secret[1] and cut[1] > secret[0]], '後書きの ZIP を読んでも、認証情報へ触れない')
-    # 切れた ZIP、関係のないファイル
-    for name, body in (('Kindle.zip', raw[:len(raw) * 2 // 3]), ('Kindle.zip', b'not a zip'), ('memo.docx', b'x'), ('list.csv', b'\x00\x01\x02')):
+    # 切れた ZIP、名前の長さ（53）を書き換えた ZIP、関係のないファイル
+    raw, secret = kindle_zip(range(55))
+    at = raw.index(b'Kindle.Devices/Frustration') - 4
+    wrong = [('Kindle.zip', raw[:at] + size.to_bytes(2, 'little') + raw[at + 2:]) for size in (49, 52, 73)]
+    for name, body in (*wrong, ('Kindle.zip', raw[:len(raw) * 2 // 3]), ('Kindle.zip', b'not a zip'), ('memo.docx', b'x'), ('list.csv', b'\x00\x01\x02')):
+        page.evaluate('cuts.length = 0')
         tab.drop([(name, body)])
         page.locator('.toast.error').last.wait_for()
+        tab.check(not [cut for cut in page.evaluate('cuts') if cut[0] < secret[1] and cut[1] > secret[0]], '読めない ZIP でも、認証情報へ触れない')
         text = page.locator('.toast.error span').last.text_content()
         tab.check(len(text) > 12 and 'undefined' not in text, '読めないファイルを案内する', text)
         page.evaluate("document.querySelectorAll('.toast button').forEach((el) => el.click())")

@@ -11,6 +11,8 @@ export interface MakeOptions {
   /** 見出しに長さがあるのに、控えも付ける */
   both?: boolean;
   zip64?: boolean;
+  /** 見出しの追加欄に足すもの（更新日時など） */
+  extra?: Buffer;
   comment?: string;
 }
 export interface Made {
@@ -36,7 +38,7 @@ function pack(...fields: [bytes: 2 | 4 | 8, value: number][]): Buffer {
 }
 
 /** 書き手の癖（ZIP64、長さの後書き、コメント）を選んで ZIP を組み立てる。値はすべて架空 */
-export function makeZip(sources: Source[], { descriptor = 0, both = false, zip64 = false, comment = '' }: MakeOptions = {}): Made {
+export function makeZip(sources: Source[], { descriptor = 0, both = false, zip64 = false, extra: more = Buffer.alloc(0), comment = '' }: MakeOptions = {}): Made {
   const made: Made = { bytes: Buffer.alloc(0), body: {}, header: {}, directory: 0 };
   const parts: Buffer[] = [];
   const directory: Buffer[] = [];
@@ -53,7 +55,7 @@ export function makeZip(sources: Source[], { descriptor = 0, both = false, zip64
     const flags = 0x800 | (descriptor ? 8 : 0);
     const start = at;
     const hidden = descriptor && !both;
-    const extra = zip64 && !hidden ? pack([2, 1], [2, 16], [8, raw.length], [8, packed.length]) : Buffer.alloc(0);
+    const extra = Buffer.concat([zip64 && !hidden ? pack([2, 1], [2, 16], [8, raw.length], [8, packed.length]) : Buffer.alloc(0), more]);
     const size = zip64 && !hidden ? FULL : hidden ? 0 : -1;
     put(pack([4, 0x04034b50], [2, 20], [2, flags], [2, store ? 0 : 8], [4, 0], [4, hidden ? 0 : crc], [4, size < 0 ? packed.length : size], [4, size < 0 ? raw.length : size], [2, path.length], [2, extra.length]), path, extra);
     made.header[name] = start;

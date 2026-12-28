@@ -7,6 +7,7 @@ import { LoadError } from './types.ts';
  * ふつうの ZIP 展開は末尾の目次から読むが、ダウンロードが途中で切れた ZIP では、末尾が認証情報の中身のことがある。
  * そこで末尾は読まず、先頭の見出し（ローカルヘッダー）を 1 つずつ順にたどる。見出しに書いてある長さで中身を飛び越し、
  * 目次には、たどり着いてから照合のために触れる。目次の位置や行が書き換えられていても、飛ぶ先は変わらない。
+ * 名前の長さの欄は信じない。名前そのものが、そこで終わっていると確かめてから飛ぶ（readName）。
  */
 
 const LOCAL = 0x04034b50;
@@ -17,10 +18,11 @@ const LOCATOR64 = 0x07064b50;
 const DESCRIPTOR = 0x08074b50;
 const FULL = 0xffffffff; // 32 ビットに収まらず、ZIP64 の欄に書いてあるという印
 const STREAMED = 8; // 長さを中身の後ろに書いた、という印（フラグの 3 ビット目）
+const LONGEST = 1024; // 名前と追加欄の上限
 const MAX_SIZE = 1024 ** 3; // 展開後の上限。壊れた長さや、極端に膨らむ ZIP でタブを落とさない
 
 const again = 'Amazon からもう一度ダウンロードして、そのまま入れてください。';
-const broken = () => new LoadError(`ZIP ファイルが壊れていて読み取れませんでした。${again}`);
+const broken = () => new LoadError(`ZIP ファイルが壊れていて読み取れませんでした。${again}それでも読めないときは、解凍したフォルダを入れてください。`);
 const cut = () => new LoadError(`ZIP ファイルが途中で切れています。ダウンロードが最後まで終わっていないようです。${again}`);
 
 /** 長さが後書きの ZIP。続けるには末尾を読む必要があるので、本人に確かめてから tail 付きで呼び直す */
@@ -28,8 +30,11 @@ export class TailNeeded extends LoadError {
   override name = 'TailNeeded';
 }
 
+const SECRETS = ['credential', 'password', 'passwd', 'wifi', 'wi-fi', 'パスワード', '認証情報'];
+// 英字だけを小文字にする。名前を 1 バイトずつ見るとき（readName）と、判断が食い違わないように
+const lower = (text: string) => text.replace(/[A-Z]+/g, (part) => part.toLowerCase());
 /** 認証情報のファイル。ZIP の中でも、単独で渡されても、フォルダの中でも、開かない */
-export const isCredential = (name: string): boolean => /credential|password|passwd|wi-?fi|パスワード|認証情報/i.test(name);
+export const isCredential = (name: string): boolean => SECRETS.some((word) => lower(name).includes(word));
 
 interface Entry {
   name: string;
@@ -61,57 +66,98 @@ const bytesOf = (view: DataView, at: number, size: number) => new Uint8Array(vie
 const same = (a: Uint8Array, b: Uint8Array) => a.length === b.length && a.every((byte, i) => byte === b[i]);
 const u64 = (view: DataView, at: number) => Number(view.getBigUint64(at, true));
 
-/** 上限値になっている長さと位置を、追加欄の ZIP64 の値で置き換える。欄の長さが壊れていても余分に読まないよう、4 バイトの小見出しをたどって探す */
-async function widen(read: Reader, entry: { size: number; packed: number; at?: number }, from: number, length: number): Promise<void> {
+/**
+ * 上限値になっている長さと位置を、追加欄の ZIP64 の値で置き換える。欄の長さが壊れていても余分に読まないよう、4 バイトの小見出しをたどって探す。
+ * whole なら、小見出しが欄の終わりまできちんと並んでいることも確かめる。欄が長すぎると、次のファイルの中身へ飛んでしまう
+ */
+async function widen(read: Reader, entry: { size: number; packed: number; at?: number }, from: number, length: number, whole = false): Promise<void> {
   // 欄には、上限値になっている項目だけが、展開後・圧縮後・位置の順で並ぶ
   const missing = (['size', 'packed', 'at'] as const).filter((key) => entry[key] === FULL);
-  if (!missing.length) return;
-  for (let at = from; at + 4 <= from + length;) {
+  if (whole && length > LONGEST) throw broken();
+  for (let at = from; (whole || missing.length) && at + 4 <= from + length;) {
     const head = await read(at, 4);
     const size = head.getUint16(2, true);
     at += 4 + size;
-    if (at > from + length) break;
-    if (head.getUint16(0, true) !== 1) continue;
-    if (size < missing.length * 8) break;
+    if (at > from + length) throw broken();
+    if (head.getUint16(0, true) !== 1 || !missing.length) continue;
+    if (size < missing.length * 8) throw broken();
     const values = await read(at - size, missing.length * 8);
-    missing.forEach((key, i) => { entry[key] = u64(values, i * 8); });
-    return;
+    missing.splice(0).forEach((key, i) => { entry[key] = u64(values, i * 8); });
   }
-  throw broken();
+  if (missing.length) throw broken();
 }
 
-type Head = Omit<Entry, 'name' | 'path'> & { nameSize: number };
+// 1 バイトを 1 文字に置き換えた文字列。名前を途中まで読んだところでも、そのまま見比べられる
+const binary = (bytes: Uint8Array) => String.fromCharCode(...bytes);
+const SECRET_BYTES = SECRETS.map((word) => binary(new TextEncoder().encode(word)));
+// 認証情報のファイルの名前は、このどれかで終わる。どれかの頭が別のどれかになる組（xls と xlsx など）は入れない
+const ENDINGS = ['.csv', '.tsv', '.txt', '.json', '.xml', '.pdf', '.html', '.xlsx', '.eml', '.zip'];
+const SHORTEST = Math.min(...ENDINGS.map((ending) => ending.length));
+// 名前には無い字か、拡張子のあとに 35 文字以上の続き。無圧縮の中身まで名前に数えると、こうなる。「Kindle.zip/…」のようなフォルダは除く。
+// 次の中身までは、見出し（30 バイト）といちばん短い認証情報の名前（8 バイト）で 38 バイトある。続きが 34 文字までなら、飛んだ先の 4 バイトは届かない
+const OVERRUN = new RegExp(`[\\0-\\x1f]|(${ENDINGS.join('|').replaceAll('.', '\\.')})(?![\\\\/]).{35}`);
+
+/** text の続きに words のどれかが現れるまで、少なくともあと何文字か */
+const lacking = (text: string, words: string[]) => Math.min(...words.map((word) => {
+  let done = word.length;
+  while (!text.endsWith(word.slice(0, done))) done--;
+  return word.length - done;
+}));
 
 /**
- * 見出しのうち、長さの決まっている部分を読む。4 バイトの印は確かめ終わっている。
- * 名前の長さが壊れていると、名前のつもりで認証情報まで読んでしまう。名前は、呼んだ側が長さを確かめてから読む
+ * 名前を読む。長さの欄が壊れていると、名前のつもりで認証情報の中身を読んだり、中身の途中へ飛んだりする。
+ * そこで、認証情報のファイルの名前が書き終わりうるところまでを少しずつ読み、名前の終わりと長さの欄が合うときだけ通す
  */
-async function readHead(read: Reader, at: number): Promise<Head> {
+async function readName(read: Reader, at: number, size: number, empty: boolean): Promise<Uint8Array> {
+  if (size > LONGEST) throw broken();
+  let text = '';
+  for (;;) {
+    const low = lower(text);
+    const past = text.length >= size; // 欄の長さまで読んだ
+    const secret = SECRET_BYTES.some((word) => low.includes(word));
+    const ended = ENDINGS.some((ending) => low.endsWith(ending));
+    if ((secret && ended && !past) || OVERRUN.test(low.slice(0, size))) throw broken(); // 名前が、長さの欄より先に終わっている
+    if (secret && past) {
+      // 認証情報らしい名前が途中で終わっている。続きは中身かもしれないので、読まずに断る。中身のないフォルダは通す
+      if (text.length > size || !(ended || (empty && text.endsWith('/')))) throw broken();
+      break;
+    }
+    // 長さの欄のとおりに、拡張子で終わっている。拡張子が無ければ続きを読み、認証情報の名前の途中でなかったと確かめる
+    if ((ended && text.length === size) || text.length >= LONGEST || /[\0-\x1f]/.test(text.slice(size))) break;
+    // 欄の長さまでは、拡張子を読み終わりうるところまで。その先は、認証情報らしい語を読み終わりうるところまで
+    const step = secret ? lacking(low, ENDINGS) : lacking(low, SECRET_BYTES) + (past ? 0 : SHORTEST);
+    const more = await read(at + text.length, past ? step : Math.min(step, size - text.length));
+    text += binary(bytesOf(more, 0, more.byteLength));
+  }
+  return Uint8Array.from(text.slice(0, size), (char) => char.charCodeAt(0));
+}
+
+/** 見出しを読む。4 バイトの印は確かめ終わっている。追加欄は、名前の長さを確かめてから読む */
+async function readHead(read: Reader, at: number): Promise<Entry> {
   const view = await read(at + 4, 26);
   const [nameSize, extraSize] = [view.getUint16(22, true), view.getUint16(24, true)];
+  const [packed, size] = [view.getUint32(14, true), view.getUint32(18, true)];
+  const path = await readName(read, at + 30, nameSize, !packed && !size);
   const head = {
+    name: new TextDecoder().decode(path),
+    path,
     at,
-    nameSize,
     start: at + 30 + nameSize + extraSize,
     flags: view.getUint16(2, true),
     method: view.getUint16(4, true),
     crc: view.getUint32(10, true),
-    packed: view.getUint32(14, true),
-    size: view.getUint32(18, true),
+    packed,
+    size,
   };
-  await widen(read, head, at + 30 + nameSize, extraSize);
+  // 認証情報のファイルでは、欄のつもりで中身を読まないよう、ZIP64 の値が要るときだけ、そこまでをたどる
+  await widen(read, head, at + 30 + nameSize, extraSize, !isCredential(head.name));
   return head;
-}
-
-async function named(read: Reader, { nameSize, ...head }: Head): Promise<Entry> {
-  const path = bytesOf(await read(head.at + 30, nameSize), 0, nameSize);
-  return { ...head, path, name: new TextDecoder().decode(path) };
 }
 
 const markAt = async (read: Reader, at: number) => (await read(at, 4)).getUint32(0, true);
 
 /** 中身の後ろに付いている控えの長さ。長さが見出しにも書いてある ZIP でだけ使う */
-async function trailerSize(read: Reader, end: number, head: Head): Promise<number> {
+async function trailerSize(read: Reader, end: number, head: Entry): Promise<number> {
   const view = await read(end + 4, 12);
   if (view.getUint32(0, true) !== head.crc || view.getUint32(4, true) !== head.packed % 2 ** 32) throw broken();
   return view.getUint32(8, true) === head.size ? 16 : 24;
@@ -166,7 +212,7 @@ async function checkEnd(read: Reader, at: number, count: number): Promise<void> 
 
 /** 先頭から見出しを順にたどる。末尾には触れない */
 async function walk(read: Reader, total: number): Promise<Entry[]> {
-  const heads: Head[] = [];
+  const entries: Entry[] = [];
   let at = 0;
   let mark = await markAt(read, 0);
   if (mark !== LOCAL) throw new LoadError('ZIP ファイルではないか、先頭が壊れています。Amazon から届いた Kindle.zip をそのまま入れてください。');
@@ -182,23 +228,18 @@ async function walk(read: Reader, total: number): Promise<Entry[]> {
       mark = await markAt(read, end);
     }
     if (mark !== LOCAL && mark !== CENTRAL) throw broken();
-    heads.push(head);
+    entries.push(head);
     at = end;
   }
 
   // たどり着いた目次と、1 件ずつ突き合わせる。1 字でも違えば、本が黙って減らないよう、ここで止める
-  const known = new Set(heads.map(({ crc, nameSize }) => `${crc} ${nameSize}`));
-  const { rows, end } = await readDirectory(read, at, heads.length, (crc, nameSize) => known.has(`${crc} ${nameSize}`));
-  await checkEnd(read, end, heads.length);
+  const known = new Set(entries.map(({ crc, path }) => `${crc} ${path.length}`));
+  const { rows, end } = await readDirectory(read, at, entries.length, (crc, nameSize) => known.has(`${crc} ${nameSize}`));
+  await checkEnd(read, end, entries.length);
   const listed = new Map(rows.map((row) => [row.at, row]));
-  const entries: Entry[] = [];
-  for (const head of heads) {
-    const row = listed.get(head.at);
-    // 名前の長さが、ちょうど次のファイルの分だけ増えていることもある。目次と合うまで、名前は読まない
-    if (row?.path.length !== head.nameSize) throw broken();
-    const entry = await named(read, head);
-    if (!agrees(entry, row)) throw broken();
-    entries.push(entry);
+  for (const entry of entries) {
+    const row = listed.get(entry.at);
+    if (!row || !agrees(entry, row)) throw broken();
   }
   return entries;
 }
@@ -233,11 +274,10 @@ async function walkFromTail(read: Reader, total: number): Promise<Entry[]> {
   for (const [i, item] of listed.entries()) {
     const next = listed[i + 1]?.at ?? from;
     if (item.at !== at || (await markAt(read, at)) !== LOCAL) throw broken();
-    const head = await readHead(read, at);
-    const streamed = head.flags & STREAMED;
-    const trailer = next - head.start - item.packed;
-    if (head.nameSize !== item.path.length || !(streamed ? [12, 16, 20, 24] : [0]).includes(trailer)) throw broken();
-    const local = await named(read, head);
+    const local = await readHead(read, at);
+    const streamed = local.flags & STREAMED;
+    const trailer = next - local.start - item.packed;
+    if (!(streamed ? [12, 16, 20, 24] : [0]).includes(trailer)) throw broken();
     if (!same(local.path, item.path) || local.method !== item.method || streamed !== (item.flags & STREAMED)) throw broken();
     if (!streamed && !agrees(local, item)) throw broken();
     const entry = { ...item, start: local.start };

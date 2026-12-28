@@ -23,9 +23,13 @@ async function readAll(bytes: Buffer, body: [number, number], options = {}) {
 }
 const wanted = Object.fromEntries(sources.filter(({ name }) => name !== CREDENTIALS).map(({ name, data }) => [name, String(data)]));
 
+/** Info-ZIP が付ける、更新日時と持ち主の番号の欄 */
+const extra = Buffer.from('5554090003000000000000000075780b000104000000000400000000', 'hex');
 const FORMS: [string, MakeOptions][] = [
   ['ふつう', {}],
   ['ZIP64', { zip64: true }],
+  ['追加欄付き', { extra }],
+  ['ZIP64 で追加欄付き', { zip64: true, extra }],
   ['コメント付き', { comment: 'x'.repeat(500) }],
   ['長さが見出しと後書きの両方にある', { both: true, descriptor: 16 }],
   ['ZIP64 で長さが両方にある', { both: true, descriptor: 24, zip64: true }],
@@ -143,15 +147,126 @@ test('見出しか目次の 1 ビットが壊れていたら、黙って減ら�
   }
 });
 
-test('見出しの長さが書き換えられた ZIP では、見比べる 4 バイトで止まり、中身としては読まない', async () => {
-  const made = makeZip(sources);
-  const at = made.header[CREDENTIALS]!;
-  for (const less of [1, 7, 40, 100]) {
-    const bytes = Buffer.from(made.bytes);
-    for (const offset of [18, 22]) bytes.writeUInt32LE(SECRET.length - less, at + offset);
-    const { files, touched } = await readAll(bytes, made.body[CREDENTIALS]!);
-    assert.equal(files, null);
-    assert.ok(touched <= 4, `${touched} バイト`);
+/** 認証情報の CSV が先頭にある ZIP と、本のファイルのすぐ後ろにある ZIP。どちらも、そのまま入れたときと圧縮したとき */
+const PLACES = [true, false].flatMap((store) => {
+  const secret = { name: CREDENTIALS, data: SECRET, store };
+  const rest = sources.filter(({ name }) => name !== CREDENTIALS);
+  return [[secret, ...rest.slice(0, 3)], [...rest.slice(0, 2), secret, ...rest.slice(2, 4)], [...rest.slice(0, 1).map((one) => ({ ...one, store: true })), secret]];
+});
+
+test('名前の長さの欄がどんな値に書き換えられていても、認証情報に 1 バイトも触れずに断る', async () => {
+  for (const [form, options] of FORMS) {
+    for (const order of PLACES) {
+      const made = makeZip(order, options);
+      const body = made.body[CREDENTIALS]!;
+      const place = order.findIndex(({ name }) => name === CREDENTIALS);
+      for (const { name } of order.slice(Math.max(0, place - 1), place + 1)) {
+        const at = made.header[name]!;
+        const size = Buffer.from(name).length;
+        const lengths = new Set([
+          49, 52, 73, 0xffff,
+          ...Array.from({ length: 45 }, (_, i) => i * 3),
+          ...Array.from({ length: 24 }, (_, i) => size - 12 + i),
+          ...Array.from({ length: 16 }, (_, bit) => size ^ (1 << bit)),
+          // 認証情報の中身の途中まで、終わりまで、後ろに続くファイルの分だけちょうど長い
+          body[0] + 9 - at - 30, body[1] - at - 30,
+          ...[...Object.values(made.header), made.directory].filter((next) => next > at).map((next) => size + next - at),
+        ]);
+        lengths.delete(size);
+        for (const wrong of lengths) {
+          const bytes = Buffer.from(made.bytes);
+          bytes.writeUInt16LE(wrong, at + 26);
+          const { files, touched } = await readAll(bytes, body);
+          assert.deepEqual([files, touched], [null, 0], `${form}、${place} 番目、${name} の長さ ${size} を ${wrong} にした ZIP`);
+        }
+      }
+    }
+  }
+});
+
+test('短い名前や、記号の入った名前の認証情報でも、名前の長さの書き換えで 1 バイトも触れない', async () => {
+  // 1 行目が長い CSV。名前の長さが伸びると、本文がそのまま名前の続きに見える
+  const book = { name: 'Kindle.Devices.csv', data: 'ASIN,Product Name,Author Name,Genre,Purchase Date,Validity Start,Validity End,Marketplace\nB0TEST0001\n', store: true };
+  for (const name of ['wifi.csv', 'wi-fi.csv', 'a/WiFi.CSV', '認証情報.txt', 'Kindle: Credentials.csv', '"home" Wi-Fi.csv', 'a|b?/Passwords.json']) {
+    for (const options of [{}, { zip64: true }]) {
+      const made = makeZip([book, { name, data: SECRET, store: true }], options);
+      for (const target of [book.name, name]) {
+        const at = made.header[target]! + 26;
+        for (let size = 0; size < 160; size++) {
+          if (size === made.bytes.readUInt16LE(at)) continue;
+          const bytes = Buffer.from(made.bytes);
+          bytes.writeUInt16LE(size, at);
+          const { files, touched } = await readAll(bytes, made.body[name]!);
+          assert.deepEqual([files, touched], [null, 0], `${name} の ZIP で、${target} の長さを ${size} にした`);
+        }
+      }
+    }
+  }
+});
+
+test('名前の長さが書き換えられ、しかも途中で切れている ZIP でも、認証情報に 1 バイトも触れない', async () => {
+  for (const [, options] of FORMS) {
+    const made = makeZip(PLACES[0]!, options);
+    const body = made.body[CREDENTIALS]!;
+    for (const wrong of [0, 20, 49, 52, 54, 73, 200]) {
+      const bytes = Buffer.from(made.bytes);
+      bytes.writeUInt16LE(wrong, made.header[CREDENTIALS]! + 26);
+      for (let at = 0; at < bytes.length; at += 11) assert.equal((await readAll(bytes.subarray(0, at), [body[0], Math.min(body[1], at)])).touched, 0, `${wrong} を ${at} で切った`);
+    }
+  }
+});
+
+test('変わった名前のファイルやフォルダがあっても、ふつうの ZIP は全部読む', async () => {
+  const plain = [
+    { name: 'README', data: 'plain words without any mark '.repeat(9), store: true },
+    { name: 'a', data: 'x' },
+    { name: 'Kindle.Devices.csv', data: 'WiFi,password,credential.csv\n', store: true },
+    { name: '本の一覧/2020: 旧 "控え".csv', data: '書名\n架空の本\n', store: true },
+    { name: `${'長い名前'.repeat(20)}.json`, data: '{}' },
+    { name: 'Kindle.zip/Kindle.Devices.ReadingSession/Kindle.Devices.ReadingSession.csv', data: 'ASIN,start\n' },
+  ];
+  const secrets = ['Kindle.zip/Kindle.Credentials/Credentials.csv', '本/パスワード.CSV', '認証情報.txt', 'wi-fi.json', 'a/Passwd.csv'].map((name) => ({ name, data: SECRET, store: true }));
+  for (const [form, options] of FORMS) {
+    // 中身のないフォルダ。長さの欄が 0 のとき
+    const folder = options.zip64 || options.both ? [] : [{ name: 'Kindle.Credentials/', data: '', store: true }];
+    const made = makeZip([...plain, ...folder, ...secrets, ...plain.map((one) => ({ ...one, name: `2/${one.name}` }))], options);
+    const blob = new WatchedBlob(made.bytes);
+    const list = await openZip(blob);
+    const names = plain.map(({ name }) => name);
+    assert.deepEqual(list.map(({ name }) => name), [...names, ...names.map((name) => `2/${name}`)], form);
+    for (const file of list) await file.bytes();
+    for (const { name } of secrets) assert.equal(blob.touched(made.body[name]!), 0, `${form} ${name}`);
+  }
+});
+
+test('終わりの分からない名前の認証情報があれば、触れずに断る。名前の長さがどれだけ短く書き換えられていても同じ', async () => {
+  for (const name of ['Kindle/WiFi Credentials', 'wifi', 'Kindle/wifi.db', 'Kindle/Credentials.csv.bak', 'Kindle.Credentials/']) {
+    const made = makeZip([sources[0]!, { name, data: SECRET, store: true }, sources[1]!]);
+    // 「….csv」で一度終わりに見える名前は、本来の長さのときだけ
+    for (let size = name.includes('.csv') ? name.length : 0; size <= name.length; size++) {
+      const bytes = Buffer.from(made.bytes);
+      bytes.writeUInt16LE(size, made.header[name]! + 26);
+      const { files, touched } = await readAll(bytes, made.body[name]!);
+      assert.deepEqual([files, touched], [null, 0], `${name} ${size}`);
+    }
+  }
+});
+
+test('圧縮後の長さが書き換えられた ZIP では、見比べる 4 バイトで止まり、中身としては読まない', async () => {
+  for (const store of [true, false]) {
+    const made = makeZip([sources[0]!, { name: CREDENTIALS, data: SECRET, store }, sources[1]!]);
+    const at = made.header[CREDENTIALS]!;
+    const [from, to] = made.body[CREDENTIALS]!;
+    for (const less of [1, 7, 40]) {
+      const bytes = Buffer.from(made.bytes);
+      bytes.writeUInt32LE(to - from - less, at + 18);
+      // 無圧縮なら、展開後の長さと食い違うので、何も読まずに止まる
+      const one = await readAll(bytes, [from, to]);
+      assert.deepEqual([one.files, one.touched <= (store ? 0 : 4)], [null, true], `${one.touched} バイト`);
+      if (store) bytes.writeUInt32LE(to - from - less, at + 22);
+      const both = await readAll(bytes, [from, to]);
+      assert.deepEqual([both.files, both.touched <= 4], [null, true], `${both.touched} バイト`);
+    }
   }
 });
 
@@ -166,7 +281,9 @@ test('見出しの長さの欄が 1 ビット壊れていても、認証情報�
           const bytes = Buffer.from(made.bytes);
           bytes[made.header[name]! + offset]! ^= 1 << bit;
           const { touched } = await readAll(bytes, made.body[CREDENTIALS]!, { tail });
-          assert.ok(touched <= 4, `${JSON.stringify(options)} ${name} の ${offset} バイト目の ${bit} ビットで ${touched} バイト`);
+          // 圧縮したファイルの「圧縮後の長さ」だけは、飛んだ先の 4 バイトを見るまで分からない
+          const limit = !tail && name === before && offset < 22 ? 4 : 0;
+          assert.ok(touched <= limit, `${JSON.stringify(options)} ${name} の ${offset} バイト目の ${bit} ビットで ${touched} バイト`);
         }
       }
       // 後ろに続くファイル 1 つ分、2 つ分だけ、ちょうど長くなっている
@@ -178,7 +295,7 @@ test('見出しの長さの欄が 1 ビット壊れていても、認証情報�
           const at = made.header[name]! + offset;
           bytes.writeUInt16LE(bytes.readUInt16LE(at) + more, at);
           const { files, touched } = await readAll(bytes, made.body[CREDENTIALS]!, { tail });
-          assert.deepEqual([files, touched <= 4], [null, true], `${JSON.stringify(options)} ${name} の ${offset} バイト目に ${more} を足すと ${touched} バイト`);
+          assert.deepEqual([files, touched], [null, 0], `${JSON.stringify(options)} ${name} の ${offset} バイト目に ${more} を足すと ${touched} バイト`);
         }
       }
     }
