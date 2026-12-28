@@ -1,5 +1,7 @@
 # Kindle Shelf Studio
 
+- 公開アプリ（GitHub Pages）：https://kumata4-del.github.io/kindle-shelf/
+
 Amazon から取り寄せた `Kindle.zip` を、3D の CD・レコード棚と書斎の本棚にして眺める Web アプリです。
 はじめて開くと、架空の本 112 冊のデモが並びます。
 
