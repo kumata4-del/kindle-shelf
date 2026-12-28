@@ -5,7 +5,7 @@ import {
   type BufferGeometry, type Curve, type IUniform, type Material, type MeshStandardMaterialParameters, type Object3D,
 } from 'three';
 import { mergeGeometries, toCreasedNormals } from 'three/addons/utils/BufferGeometryUtils.js';
-import { alongZ, box, canvasTexture, cyl, D, FOOT, lathe, PIVOT, roundedRect, SPINDLE, sPipe, std, TOP, W, type DeckKind, type Kit, type Model } from './kit.ts';
+import { alongZ, box, canvasTexture, cyl, D, FOOT, lathe, PIVOT, roundedRect, SEAT, SPINDLE, sPipe, std, TOP, W, type DeckKind, type Kit, type Model } from './kit.ts';
 
 const palette = {
   dark: {
@@ -330,9 +330,9 @@ function build(kit: Kit): Model<Palette> {
 
   /* ---- プラッター ---- */
   add(body, lathe([[47, TOP], [47, TOP + 2], [45, TOP + 3.4], [24, TOP + 3.4], [20, TOP + 6], [19, TOP + 17]], 96), mat.brass, SPINDLE.x, 0, 0);
-  clear(lathe([[30, 81], [155, 81], [156.2, 81], [157.7, 82.4], [157.8, 83], [157.8, 87.4], [157.7, 88], [156, 89.6], [154.8, 89.6], [30, 89.6]], 128), 0, 0, 0, 7, platter);
-  add(platter, lathe([[18, 80.4], [30, 81], [30, 89.6], [28, 90.6], [0, 90.6]], 96), mat.brass);
-  const studs = add(platter, join(spread(36, (t) => lathe([[1.8, 86], [1.8, 90.4], [1.2, 91], [0, 91]], 14).translate(153.2, 0, 0).rotateY(t))), mat.gold, 0, 0, 0, false);
+  clear(lathe([[30, 81], [155, 81], [156.2, 81], [157.7, 82.4], [157.8, 83], [157.8, 88.8], [157.7, 89.4], [156, SEAT], [154.8, SEAT], [30, SEAT]], 128), 0, 0, 0, 7, platter);
+  add(platter, lathe([[18, 80.4], [30, 81], [30, 90], [28, SEAT], [0, SEAT]], 96), mat.brass);
+  const studs = add(platter, join(spread(36, (t) => lathe([[1.8, 87.4], [1.8, 91.8], [1.2, 92.4], [0, 92.4]], 14).translate(153.2, 0, 0).rotateY(t))), mat.gold, 0, 0, 0, false);
   add(platter, join([cyl(3.4, 3.4, 13, 24).translate(0, 96, 0), new SphereGeometry(3.4, 24, 12).translate(0, 102.4, 0)]), mat.gold);
 
   /* ---- 光ファイバー。光源は再生ボタンの真下。両端の口金だけで支え、途中は、歯車・柱・受け・ガラスにも、互いにも触れずに通す ---- */

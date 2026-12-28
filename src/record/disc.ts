@@ -1,14 +1,17 @@
 // 盤。棚では銀色の CD、ターンテーブルでは黒いレコードになる 1 つのシェーダ
-import { CanvasTexture, CircleGeometry, DoubleSide, Mesh, ShaderMaterial, SRGBColorSpace, Vector3, type Texture } from 'three';
+import { CanvasTexture, CircleGeometry, CylinderGeometry, DoubleSide, Mesh, ShaderMaterial, SRGBColorSpace, Vector3, type Texture } from 'three';
 import { splitLabel } from '../core/text.ts';
 import { genreName, type Item } from '../core/types.ts';
 import { CASE, FONT, ROOM_GLSL, numberOf, paperOf, roomUniforms, wrapText } from './shared.ts';
 
 /** センターレーベルの半径（盤の半径に対する比） */
 export const LABEL_R = 0.38;
+/** 盤の厚み（盤の半径に対する比）。CD の 1.2 / 60mm も、レコードの 3 / 150mm も、この比になる */
+export const THICK = 0.02;
 /** deck の armPoints と同じ点数 */
 export const ARM_POINTS = 10;
 
+/** 棚で覗いている盤。縁しか見えないので、厚みは省く */
 export const discGeometry = new CircleGeometry(CASE.R, 144);
 
 const vertexShader = /* glsl */ `
@@ -18,8 +21,8 @@ void main() {
   vP = position.xy / ${CASE.R.toFixed(3)};
   vec4 w = modelMatrix * vec4(position, 1.);
   vW = w.xyz;
-  vN = mat3(modelMatrix) * vec3(0., 0., 1.);
-  vG = mat3(modelMatrix) * vec3(position.xy, 0.);
+  vN = mat3(modelMatrix) * normal;
+  vG = mat3(modelMatrix) * vec3(-position.y, position.x, 0.); // 溝の向き。盤の側面でも同じ
   gl_Position = projectionMatrix * viewMatrix * w;
 }`;
 
@@ -59,10 +62,9 @@ void main() {
   vec3 V = normalize(cameraPosition - vW);
   vec3 N = normalize(vN);
   if (dot(N, V) < 0.) N = -N;
-  vec3 g = normalize(vG);
-  vec3 t = cross(N, g);
+  vec3 t = normalize(vG);
   vec3 R = reflect(-V, N);
-  float px = fwidth(r);
+  float px = max(fwidth(r), 1e-5); // 側面では r が変わらない
 
   // 同心円の溝は、光を半径方向の筋に広げる（異方性）。筋の両脇に回折の虹が開く
   vec3 L[3];
@@ -155,9 +157,10 @@ export function createDiscMaterial(vinyl = 0) {
 /** ジャケットから出てくる主役の盤 */
 export function createDisc() {
   const material = createDiscMaterial();
+  const geometry = new CylinderGeometry(CASE.R, CASE.R, CASE.R * THICK, 144).rotateX(Math.PI / 2).translate(0, 0, -CASE.R * THICK / 2); // 原点は上面の中心
   const u = material.uniforms;
   return {
-    mesh: new Mesh(discGeometry, material),
+    mesh: new Mesh(geometry, material),
     material,
     setVinyl(k: number) { u.uVinyl.value = k; },
     setLabel(texture: Texture) { u.tLabel.value = texture; u.uLabelOn.value = 1; },

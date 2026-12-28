@@ -6,7 +6,7 @@ import {
   type Curve, type IUniform, type Material, type MeshStandardMaterial, type Object3D,
 } from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { alongZ, ARM_END, box, canvasTexture, cyl, HEAD, lathe, noise2, PIVOT, REST, sPipe, SPINDLE, std, TIP_DROP, turned, type DeckKind, type Kit, type Model } from './kit.ts';
+import { alongZ, ARM_END, box, canvasTexture, cyl, HEAD, lathe, noise2, PIVOT, REST, SEAT, sPipe, SPINDLE, std, TIP_DROP, turned, type DeckKind, type Kit, type Model } from './kit.ts';
 
 const TAU = Math.PI * 2, rad = MathUtils.degToRad;
 const SX = SPINDLE.x, px = PIVOT.x, pz = PIVOT.z;
@@ -256,12 +256,12 @@ function build(kit: Kit): Model<Palette> {
   add(body, cyl(150, 150, 12, 96), mat.black, SX, TABLE + 6, 0);
   add(body, cyl(6, 6, 25, 24), mat.brass, SX, 73.5, 0); // 隠れた軸。盤座の芯を下から受ける
   add(platter, turned([[155, 60], [157, 60.4], [157, 61.8], [156.4, 62.4]], 192), mat.brass);
-  add(platter, lathe([[156.4, 62.4], [152.4, 87.4]], 192), mat.rim);
-  add(platter, turned([[152.4, 87.4], [153, 88], [152.4, 90], [151.2, 90.6], [150.2, 90]], 192), mat.brass);
-  add(platter, cyl(151, 151, 3, 128), mat.black, 0, 88.6, 0, false);
+  add(platter, lathe([[156.4, 62.4], [152.4, 87.9]], 192), mat.rim);
+  add(platter, turned([[152.4, 87.9], [153, 88.5], [152.4, 90.5], [151.2, 91.1], [150.2, 90.5]], 192), mat.brass);
+  add(platter, cyl(150.2, 150.2, 3, 128), mat.black, 0, SEAT - 1.5, 0, false);
   const top = new CircleGeometry(149.5, 96).rotateX(-Math.PI / 2), uv = top.attributes.uv, tp = top.attributes.position;
   for (let i = 0; i < uv.count; i++) uv.setXY(i, (tp.getX(i) + SX - CX) / (2 * RT) + 0.5, 0.5 - (tp.getZ(i) - CZ) / (2 * RT));
-  add(platter, top, mat.inlay, 0, 90.5, 0, false);
+  add(platter, top, mat.inlay, 0, SEAT, 0, false);
   // 中心の太陽。盤の穴を抜ける大きさに閉じていて、再生すると光芒が開く
   add(platter, cyl(3.3, 3.3, 10, 24), mat.sun, 0, SPINDLE.y - 3, 0, false);
   add(platter, new SphereGeometry(3.3, 24, 16), mat.sun, 0, SPINDLE.y + 4.6, 0, false);

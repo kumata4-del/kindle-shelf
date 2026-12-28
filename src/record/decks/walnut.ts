@@ -3,7 +3,7 @@ import {
   AdditiveBlending, BufferGeometry, CircleGeometry, Color, ExtrudeGeometry, Float32BufferAttribute, Group, InstancedMesh, MeshBasicMaterial, MeshPhysicalMaterial,
   Object3D, Path, PlaneGeometry, RepeatWrapping, Shape, SRGBColorSpace, TubeGeometry, Vector3, type MeshStandardMaterial, type RGB,
 } from 'three';
-import { alongZ, ARM_END, box, canvasTexture, cyl, HEAD, lathe, noise2, PIVOT, sPipe, SPINDLE, std, TIP_DROP, TOP, turned, type DeckKind, type Kit, type Model, type Profile } from './kit.ts';
+import { alongZ, ARM_END, box, canvasTexture, cyl, HEAD, lathe, noise2, PIVOT, SEAT, sPipe, SPINDLE, std, TIP_DROP, TOP, turned, type DeckKind, type Kit, type Model, type Profile } from './kit.ts';
 
 const palette = {
   dark: {
@@ -118,8 +118,8 @@ function build(kit: Kit): Model<Palette> {
   add(platter, lathe(slope, 200), mat.black, 0, 0, 0, false);
   add(platter, turned([[153.6, 91.2], [153.6, 92.8], [153, 93.4], [151.6, 93.4], [150.6, 92.4], [150.6, 89.6]], 200), mat.metal, 0, 0, 0, false);
   const ribs: Profile = [[151, 89.6]];
-  for (let r = 148; r > 60; r -= 6) ribs.push([r, 89.6], [r - 0.7, 90.8], [r - 3.6, 90.8], [r - 4.3, 89.6]);
-  add(platter, lathe([...ribs, [54, 89.6], [53, 90.6], [0.1, 90.6]], 128), mat.rubber);
+  for (let r = 148; r > 60; r -= 6) ribs.push([r, 89.6], [r - 0.7, SEAT], [r - 3.6, SEAT], [r - 4.3, 89.6]);
+  add(platter, lathe([...ribs, [54, 89.6], [53, SEAT], [0.1, SEAT]], 128), mat.rubber);
   add(platter, turned([[3.5, 88], [3.5, 102.5], [2.9, 104], [1.6, 104.9], [0, 105.2]], 32), mat.metal);
   const tilt = Math.atan2(slope[1][1] - slope[0][1], slope[0][0] - slope[1][0]);
   const dots = new InstancedMesh(lathe([[1.28, 0], [1, 0.34], [0.01, 0.5]], 14), mat.dot, DOTS * 3);

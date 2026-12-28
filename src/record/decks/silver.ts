@@ -5,7 +5,7 @@ import {
   type BufferGeometry, type Material, type MeshStandardMaterial,
 } from 'three';
 import { FONT } from '../shared.ts';
-import { alongZ, ARM_END, box, canvasTexture, cyl, D, FOOT, HEAD, lathe, noise2, PIVOT, roundedRect, SPINDLE, std, TIP_DROP, TOP, W, type DeckKind, type Kit, type Model, type Profile } from './kit.ts';
+import { alongZ, ARM_END, box, canvasTexture, cyl, D, FOOT, HEAD, lathe, noise2, PIVOT, roundedRect, SEAT, SPINDLE, std, TIP_DROP, TOP, W, type DeckKind, type Kit, type Model, type Profile } from './kit.ts';
 
 const palette = {
   dark: {
@@ -154,10 +154,10 @@ function build(kit: Kit): Model<Palette> {
   add(platter, turned([[160, 56], [160, 78.4], [RIM - 1, 78.4]], 192), mat.black);
   add(platter, turned([[RIM - 1, 78.4], [RIM, 79.2], [RIM, 82], outer], 192), mat.steel);
   add(platter, lathe([outer, inner], 192), mat.black);
-  add(platter, turned([inner, [152, 92.5], [150.6, 92.5], [150, 91.4]], 192), mat.steel);
-  add(platter, turned(Array.from({ length: 31 }, (_, i): Profile[number] => [Math.max(0, 150.4 - (i >> 1) * 10.2 - (i % 2) * 9), 91.4 - ((i >> 1) % 2) * 0.7]), 96), mat.rubber);
-  add(platter, turned([[3.5, 91], [3.5, 102], [2.6, 104.4], [0, 105]], 32), mat.steel);
-  post([[6, -11], [6, 28], [0, 28]], mat.steel, [SPINDLE.x, 0], 24); // 隠れた軸。盤座の芯を下から受ける
+  add(platter, turned([inner, [152, 92.5], [150.6, 92.5], [150, SEAT]], 192), mat.steel);
+  add(platter, turned(Array.from({ length: 31 }, (_, i): Profile[number] => [Math.max(0, 150.4 - (i >> 1) * 10.2 - (i % 2) * 9), SEAT - ((i >> 1) % 2) * 0.7]), 96), mat.rubber);
+  add(platter, turned([[3.5, 90], [3.5, 102], [2.6, 104.4], [0, 105]], 32), mat.steel);
+  post([[6, -11], [6, 27.5], [0, 27.5]], mat.steel, [SPINDLE.x, 0], 24); // 隠れた軸。盤座の芯を下から受ける
   // 3 列目の 216 個は、毎分 33 1/3 回転を毎秒 60 コマで見ると、実物のストロボと同じように止まって見える
   const rows = [[203, 0.14, 1.05], [209, 0.35, 1.05], [216, 0.61, 1.72], [223, 0.87, 1.12]];
   const dots = new InstancedMesh(new SphereGeometry(4, 10, 2, 0, TAU, 0, 0.252).translate(0, -3.88, 0), mat.dots, rows.reduce((n, [count]) => n + count, 0));

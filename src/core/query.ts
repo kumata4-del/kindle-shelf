@@ -93,11 +93,13 @@ export function sortItems(items: Item[], sort: SortId, desc: boolean): Item[] {
 export function filterItems(items: Item[], query: Omit<Query, 'sort' | 'desc'>, shelves: Shelf[]): Item[] {
   const terms = fold(query.text).split(/\s+/).filter(Boolean);
   const names = new Map(shelves.map(({ id, name }) => [id, haystack(name)]));
+  // ★評価は「★5」か「★★★★★」。hay に混ぜると、「5」で ★5 の本が、「★★★★」で 5 つ星の本が当たってしまう
+  const rated = (rating: number, term: string) => rating > 0 && [`★${rating}`, '★'.repeat(rating)].includes(term.replace(/⭐\ufe0f?/g, '★'));
   return items.filter((item) => (query.status === 'all' || item.status === query.status)
     && (query.genre === 'all' || item.genre === query.genre)
     && (!query.shelf || item.shelves.includes(query.shelf))
     && (!query.fav || item.fav)
-    && terms.every((term) => item.hay.includes(term) || item.shelves.some((id) => names.get(id)?.includes(term))));
+    && terms.every((term) => item.hay.includes(term) || rated(item.rating, term) || item.shelves.some((id) => names.get(id)?.includes(term))));
 }
 
 export const select = (items: Item[], query: Query, shelves: Shelf[]): Item[] => sortItems(filterItems(items, query, shelves), query.sort, query.desc);

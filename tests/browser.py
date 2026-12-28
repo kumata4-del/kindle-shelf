@@ -436,6 +436,17 @@ def search(tab):
     for text, least, what in (('足もとを見て', 1, 'メモ'), ('動機で泣かされた', 1, 'メモ'), ('さおとめ', 2, '著者のよみ'), ('テクノロジー', 11, 'ジャンル'), ('人生ベスト', 6, 'カスタム棚'), ('ｷｵｸﾉ', 1, '半角かな')):
         box.fill(text)
         tab.check(number(tab) >= least, f'{what}で探せる', f'{text}: {number(tab)} 冊')
+    # ★評価。詳細で付けた星で当たり、ほかの星の数では当たらない
+    open_book(tab, '港町の控え帳')
+    page.locator('#detail-memo').fill('reviewme'); page.locator('dialog .stars button').nth(4).click(); tab.rest(0.3)
+    tab.close()
+    for text, count in (('reviewme ★5', 1), ('reviewme ★★★★★', 1), ('reviewme ★4', 0)):
+        box.fill(text)
+        tab.check(number(tab) == count, f'{text} で探す', f'{number(tab)} 冊')
+        if text == 'reviewme ★5': tab.shot('search-stars')
+    open_book(tab, '港町の控え帳')
+    page.locator('#detail-memo').fill(''); page.locator('dialog .stars button').nth(4).click(); tab.rest(0.3)
+    tab.close()
     box.fill('人生ベスト')
     here = number(tab)
     tab.shot('search', 0.5)

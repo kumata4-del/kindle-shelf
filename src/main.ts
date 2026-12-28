@@ -21,7 +21,7 @@ import { openShelves } from './ui/shelves.ts';
 document.title = BRAND.name;
 
 // --- 本棚と 3D のどちらにも効く、絞り込みと並べ替え
-const search = h('input', { type: 'search', 'aria-label': '書名・著者・メモ・ジャンル・カスタム棚を検索', enterkeyhint: 'search', onfocus: () => toggleTools(false), oninput: () => { query.text = search.value; refresh(true); } });
+const search = h('input', { type: 'search', 'aria-label': '書名・著者・メモ・ジャンル・カスタム棚・★評価を検索', enterkeyhint: 'search', onfocus: () => toggleTools(false), oninput: () => { query.text = search.value; refresh(true); } });
 // 狭い画面で、案内の途中が切れないようにする
 new ResizeObserver(() => {
   const letters = (search.clientWidth - 48) / parseFloat(getComputedStyle(search).fontSize);

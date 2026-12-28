@@ -32,6 +32,17 @@ test('検索は、書名・著者・読み・メモ・ジャンル・カスタ�
   assert.equal(find('').length, 112);
 });
 
+test('検索は ★評価でも当たる。星の数は混ざらず、書名の数字や、メモに書いた ★ のじゃまもしない', () => {
+  const rated = (rating: number, memo = 'reviewme') => toItem({ ...books[0]!, id: `rated-${rating}-${memo}`, title: '架空の本', rating: 0 }, { rating, memo });
+  const five = rated(5), four = rated(4), none = rated(0), written = rated(0, '★★★ から⭐へ');
+  const find = (text: string) => select([five, four, none, written], query({ text }), []);
+  for (const text of ['reviewme ★5', 'reviewme ★５', 'reviewme　★★★★★', '⭐5 reviewme', '⭐️5']) assert.deepEqual(find(text), [five], text);
+  for (const text of ['reviewme ★4', '★★★★']) assert.deepEqual(find(text), [four], text);
+  for (const text of ['★0', 'reviewme ★3', 'reviewme 5']) assert.deepEqual(find(text), [], text);
+  assert.deepEqual([find('★★★'), find('⭐')], [[written], [written]]);
+  assert.equal(select(items, query({ text: '★5' }), shelves).length, items.filter(({ rating }) => rating === 5).length);
+});
+
 test('絞り込みは重ねて効き、手で変えたジャンルに従う', () => {
   assert.equal(select(items, query({ genre: 'sf', status: 'done' }), shelves).length, 3);
   assert.ok(select(items, query({ fav: true }), shelves).every(({ fav }) => fav));

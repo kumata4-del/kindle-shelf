@@ -6,11 +6,14 @@ import {
 } from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { THICK } from '../disc.ts';
 
 /** 標準の筐体。TOP は天板の上面 */
 export const W = 453, D = 353, FOOT = 13, BODY = 50, TOP = FOOT + BODY;
-/** 盤の上面の中心。盤は半径 150、厚みなし */
+/** 盤の上面の中心。盤は半径 150。針先はこの高さに下りる */
 export const SPINDLE = new Vector3(-52, TOP + 31, 0);
+/** 盤の下面の高さ。盤を載せる台は、天面をここに合わせる */
+export const SEAT = SPINDLE.y - 150 * THICK;
 export const TIP_DROP = 22; // アーム軸から針先までの高さ
 /** アームの軸。スピンドルから 215mm */
 export const PIVOT = new Vector3(129.8, SPINDLE.y + TIP_DROP, -115);

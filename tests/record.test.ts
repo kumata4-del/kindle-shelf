@@ -1,16 +1,18 @@
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { InstancedMesh, Light, Mesh, Vector3, type BufferGeometry, type Material, type Object3D } from 'three';
+import { InstancedMesh, Light, Mesh, Raycaster, Vector3, type BufferGeometry, type Material, type MeshStandardMaterial, type Object3D } from 'three';
 import { demoLibrary } from '../src/core/demo.ts';
 import { check, DECK_IDS } from '../src/core/prefs.ts';
 import { select, NO_FILTER, toItem } from '../src/core/query.ts';
 import { splitLabel } from '../src/core/text.ts';
 import { GENRES, type Item } from '../src/core/types.ts';
 import { crates, dialMarks } from '../src/record/crates.ts';
-import { ARM_END, createKit, HEAD, PIVOT, REACH, SPINDLE, sPipe, type ThemeName } from '../src/record/decks/kit.ts';
+import { ARM_END, createKit, HEAD, LEAD_IN, PIVOT, REACH, RUN_OUT, SPINDLE, sPipe, type ThemeName } from '../src/record/decks/kit.ts';
 import { DECKS } from '../src/record/decks/index.ts';
-import { ARM_POINTS } from '../src/record/disc.ts';
+import { ARM_POINTS, createDisc } from '../src/record/disc.ts';
+import { CASE } from '../src/record/shared.ts';
+import './canvas.ts';
 
 const demo = demoLibrary();
 const items = demo.books.map((book) => toItem(book, demo.notes.get(book.id)));
@@ -69,13 +71,10 @@ test('アームは、軸から 215mm 離れた盤に 230mm の腕で届き、パ
 });
 
 // 画面なしで組み立てて、演出（stage.ts）との約束を確かめる
-const pen = (): object => new Proxy({} as Record<string | symbol, unknown>, {
-  get: (own, key) => (key in own ? own[key]
-    : key === 'createImageData' || key === 'getImageData' ? (...size: number[]) => ({ data: new Uint8ClampedArray(size.at(-2)! * size.at(-1)! * 4) })
-    : key === 'measureText' ? () => ({ width: 10 })
-    : /^create.*Gradient$/.test(String(key)) ? () => ({ addColorStop() {} }) : () => {}),
-});
-(globalThis as { document?: unknown }).document ??= { createElement: () => { const context = pen(); return { width: 0, height: 0, getContext: () => context }; } };
+// 盤の上面は SPINDLE の高さ、下面は盤の厚みぶん下。台の天面は、真上から光線を落として測る
+const disc = createDisc().mesh.geometry;
+disc.computeBoundingBox();
+const [underside, face] = [disc.boundingBox!.min.z, disc.boundingBox!.max.z].map((z) => SPINDLE.y + (z * 150) / CASE.R) as [number, number];
 
 for (const name of DECK_IDS) test(`${name}: 灯り・重さ・動きが、どの機種でも同じ約束を守る`, () => {
   const { build, palette } = DECKS[name];
@@ -114,7 +113,7 @@ for (const name of DECK_IDS) test(`${name}: 灯り・重さ・動きが、どの
   model.tick?.(9.3, 0);
   assert.ok(Math.abs(model.hover ?? 0) < 1e-9, '電源が落ちたら、盤は元の高さに戻る');
 
-  // 盤（半径 150、穴の半径 3.675）が真上から降りてくる道を、部品でふさがない
+  // 盤（半径 150、穴の半径 3.675）が真上から降りてくる道を、部品でふさがない。動かない部品が台の天面とそろうと、ちらつく
   model.lid?.(0);
   model.needle?.({ x: 60, z: 90, r: 143, lift: 1 });
   kit.body.updateMatrixWorld(true);
@@ -127,7 +126,59 @@ for (const name of DECK_IDS) test(`${name}: 灯り・重さ・動きが、どの
     for (let i = 0; i < points.count; i++) {
       at.fromBufferAttribute(points, i).applyMatrix4(mesh.matrixWorld);
       const far = Math.hypot(at.x - SPINDLE.x, at.z - SPINDLE.z);
-      assert.ok(at.y <= SPINDLE.y || (turning ? far < 3.675 : far > 151), `盤の通り道に部品がある (${at.toArray().map((v) => v.toFixed(1))})`);
+      assert.ok(at.y <= underside + (turning ? 1e-3 : -0.1) || (turning ? far < 3.675 : far > 151) || (at.y <= SPINDLE.y && far >= 150), `盤の通り道に部品がある (${at.toArray().map((v) => v.toFixed(1))})`);
     }
   }
+});
+
+for (const name of DECK_IDS) test(`${name}: 盤は${name === 'halo' ? '宙に浮き' : '台にぴったり載り'}、針先は盤の上面に届く`, () => {
+  const kit = createKit(), model = DECKS[name].build(kit);
+  model.needle?.({ x: 0, z: 0, r: 200, lift: 1 }); // 針が上がっている間、アストラルの太陽の光芒は、盤の穴を抜ける大きさに閉じている
+  assert.ok(Math.abs(face - SPINDLE.y) < 1e-6, '盤の上面が、針の下りる高さにある');
+
+  const ray = new Raycaster(), down = new Vector3(0, -1, 0);
+  /** 軸から r (mm) の所で、盤の下にある物のいちばん高い所 */
+  const topAt = (r: number, a: number, solid: boolean): number => {
+    kit.body.updateMatrixWorld(true);
+    ray.set(new Vector3(SPINDLE.x + r * Math.cos(a), SPINDLE.y + 20, r * Math.sin(a)), down);
+    return ray.intersectObjects([kit.platter, ...(solid ? kit.body.children.filter((part) => part !== kit.yaw) : [])], true)
+      .find(({ object }) => { const m = [(object as Mesh).material].flat()[0] as MeshStandardMaterial; return solid ? m.depthWrite : !m.alphaMap; })?.point.y ?? 0; // 台は、模様の板を除いて測る。スケルトンのガラスは含める
+  };
+  const radii = Array.from({ length: 73 }, (_, i) => 5 + i * 2); // 軸のすぐ外から、盤の縁の手前まで
+  // 針を下ろしたアームの、いちばん低い所が針先
+  const at = new Vector3();
+  const tipAt = (yaw: number): number => {
+    kit.yaw.rotation.y = -yaw;
+    kit.body.updateMatrixWorld(true);
+    let tip = Infinity;
+    kit.yaw.traverse((part) => {
+      if (!(part instanceof Mesh)) return;
+      const points = part.geometry.attributes.position!;
+      for (let i = 0; i < points.count; i++) {
+        at.fromBufferAttribute(points, i).applyMatrix4(part.matrixWorld);
+        if (Math.hypot(at.x - SPINDLE.x, at.z - SPINDLE.z) < 150) tip = Math.min(tip, at.y);
+      }
+    });
+    return tip;
+  };
+  const ends = [LEAD_IN, RUN_OUT]; // 盤の外周と内周
+  if (name === 'halo') {
+    const sway = [0, 1.5, 4.5].map((t) => { // 揺れの真ん中、上の端、下の端
+      model.tick?.(t, 1);
+      const hover = model.hover!, gap = underside + hover - Math.max(...radii.map((r) => topAt(r, 0.3, true)));
+      assert.ok(gap > 20, `浮いていない (${gap})`);
+      for (const tip of ends.map(tipAt)) assert.ok(tip < face + hover && tip > underside + hover, `レーザーの先が、盤の厚みの中に無い (${tip - hover})`);
+      return hover;
+    });
+    assert.ok(sway[0] === 0 && Math.abs(sway[1]! - 2.4) < 1e-6 && Math.abs(sway[2]! + 2.4) < 1e-6, '電源が入ると、上下に揺れる');
+    return;
+  }
+  assert.equal(model.hover ?? 0, 0);
+  for (const a of [0.3, 2.5]) {
+    const tops = radii.map((r) => topAt(r, a, false));
+    const gap = underside - Math.max(...tops);
+    assert.ok(Math.abs(gap) < 1e-3, `盤と台の間が ${gap.toFixed(2)} mm。正なら浮き、負ならめり込み`);
+    assert.ok(tops.slice(-9).some((y) => Math.abs(underside - y) < 1e-3), '縁の近くでも支えている');
+  }
+  for (const tip of ends.map(tipAt)) assert.ok(Math.abs(tip - face) < 1e-3, `針先と盤の間が ${(tip - face).toFixed(2)} mm`);
 });

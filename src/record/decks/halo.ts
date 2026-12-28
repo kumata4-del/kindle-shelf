@@ -4,7 +4,7 @@ import {
   ShaderMaterial, SphereGeometry, SplineCurve, TorusGeometry, Vector2, Vector3, type BufferGeometry, type Object3D,
 } from 'three';
 import { ARM_POINTS } from '../disc.ts';
-import { canvasTexture, lathe, PIVOT, REACH, REST, SPINDLE, std, TIP_DROP, type DeckKind, type Kit, type Model, type Profile } from './kit.ts';
+import { canvasTexture, lathe, PIVOT, REACH, REST, SEAT, SPINDLE, std, TIP_DROP, type DeckKind, type Kit, type Model, type Profile } from './kit.ts';
 
 const palette = {
   dark: {
@@ -58,8 +58,8 @@ vec3 gleam(float y) { return mix(mix(vec3(.86, .98, 1.), vec3(.50, .89, .94), sm
 // 水平な鏡の点 p に映るカーテン。盤の裏でさえぎられる光線は暗い
 vec4 mirrored(vec3 p) {
   vec3 r = normalize(p - vCam); r.y = -r.y;
-  vec2 d = p.xz + r.xz * (${SPINDLE.y.toFixed(1)} + uHover - p.y) / r.y;
-  float under = p.y < 90. && length(d) < 150. ? (${SPINDLE.y.toFixed(1)} - p.y) / r.y : 1e4;
+  vec2 d = p.xz + r.xz * (${SEAT.toFixed(1)} + uHover - p.y) / r.y;
+  float under = p.y < 90. && length(d) < 150. ? (${SEAT.toFixed(1)} - p.y) / r.y : 1e4;
   vec3 col = vec3(0.); float sum = 0.;
   float A = dot(r.xz, r.xz), B = dot(p.xz, r.xz), C = dot(p.xz, p.xz) - ${(SLOT * SLOT).toFixed(1)}, q = B * B - A * C;
   if (q > 0.) for (int i = 0; i < 2; i++) {
@@ -142,7 +142,7 @@ void main() {
       a = veil(n, y, uSeed, smoothstep(.25, .6, face)) * uK * uVeil * ${k.toFixed(2)} * smoothstep(-.05, .45, face);`, 7 + i, seed);
   });
 
-  // 盤のすぐ下で回る、ごく薄い光の縁
+  // 盤の縁のまわりで回る、ごく薄い光
   const rim = glow(platter, flat(146, 166, SPINDLE.y - 1.4), /* glsl */ `
     float turnlight = .72 + .28 * n.x;
     col = mix(uHot, uCool, smoothstep(150., 156., r));
@@ -170,7 +170,7 @@ void main() {
   ];
   for (const m of drop) { m.position.x = pick.x; m.position.z = pick.z; }
   const laser = [0.32, 1.5].map((r, i) => {
-    const m = add(arm, new CylinderGeometry(r, r, GAP + 24, 16, 1, true).translate(0, (GAP + 12) / 2, 0), light(i ? 'col = vec3(.55, .93, 1.); a = pow(abs(dot(n, normalize(vCam.xz - vP.xz))), 3.) * .32 * uPick.z;' : 'col = vec3(1.); a = .95 * uPick.z;'), pick.x, pick.y, pick.z, false);
+    const m = add(arm, new CylinderGeometry(r, r, GAP + 19.5, 16, 1, true).translate(0, (GAP + 16.5) / 2, 0), light(i ? 'col = vec3(.55, .93, 1.); a = pow(abs(dot(n, normalize(vCam.xz - vP.xz))), 3.) * .32 * uPick.z;' : 'col = vec3(1.); a = .95 * uPick.z;'), pick.x, pick.y, pick.z, false);
     m.receiveShadow = false;
     m.renderOrder = 12 + i;
     return m;
@@ -233,6 +233,7 @@ void main() {
       const e = k * k * (3 - 2 * k), y = Math.sin(t * Math.PI / 3) * 2.4 * e;
       u.uT.value = t;
       this.hover = u.uHover.value = rim.position.y = onDisc.position.y = y;
+      for (const m of laser) m.position.y = pick.y + y; // 盤と一緒に揺らし、先を盤の厚みの中で止める
       drop.forEach((m) => { m.position.y = pick.y + GAP + Math.sin(t * Math.PI / 3 - 0.7) * 1.4 * e; });
       dock.position.y = SPINDLE.y + 13 + GAP + 22 + Math.sin(t * Math.PI / 3 - 1.6) * 1.6 * e;
     },
