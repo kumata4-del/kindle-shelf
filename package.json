@@ -1,0 +1,23 @@
+{
+  "name": "kindle-shelf",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "typecheck": "tsc --noEmit",
+    "build": "vite build --base=./ --outDir docs",
+    "test": "node --test --test-concurrency=1 \"tests/*.test.ts\"",
+    "test:browser": "python -X utf8 tests/browser.py"
+  },
+  "devDependencies": {
+    "@fontsource/shippori-mincho": "^6.0.0",
+    "@fontsource/zen-kaku-gothic-new": "^6.0.0",
+    "@types/node": "^26.6.12",
+    "@types/three": "^0.188.0",
+    "fake-indexeddb": "^6.2.9",
+    "three": "^0.188.0",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.6"
+  }
+}
