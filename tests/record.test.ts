@@ -1,0 +1,133 @@
+import assert from 'node:assert/strict';
+import { readdirSync, readFileSync } from 'node:fs';
+import { test } from 'node:test';
+import { InstancedMesh, Light, Mesh, Vector3, type BufferGeometry, type Material, type Object3D } from 'three';
+import { demoLibrary } from '../src/core/demo.ts';
+import { check, DECK_IDS } from '../src/core/prefs.ts';
+import { select, NO_FILTER, toItem } from '../src/core/query.ts';
+import { splitLabel } from '../src/core/text.ts';
+import { GENRES, type Item } from '../src/core/types.ts';
+import { crates, dialMarks } from '../src/record/crates.ts';
+import { ARM_END, createKit, HEAD, PIVOT, REACH, SPINDLE, sPipe, type ThemeName } from '../src/record/decks/kit.ts';
+import { DECKS } from '../src/record/decks/index.ts';
+import { ARM_POINTS } from '../src/record/disc.ts';
+
+const demo = demoLibrary();
+const items = demo.books.map((book) => toItem(book, demo.notes.get(book.id)));
+
+test('最初の画面は 3D の棚。書斎を既定にしていた版の設定からも一度だけ 3D で始まり、選び直した画面は残る', () => {
+  assert.equal(check({}).view, 'record');
+  assert.equal(check({ view: 'study', theme: 'wood' }).view, 'record');
+  assert.equal(check({ view: 'study', deck: 'halo' }).view, 'study');
+  const broken = check({ view: 'attic', deck: 'gramophone', sound: 'loud' } as never);
+  assert.deepEqual([broken.view, broken.deck, broken.sound], ['record', 'walnut', true]);
+  assert.equal(check({ sound: false }).sound, false);
+});
+
+test('ジャンルの箱: 先頭は全部の本で、空の箱も残り、未分類は要るときだけ出る', () => {
+  const boxes = crates(items, false);
+  assert.deepEqual(boxes.map(({ key }) => key), ['all', ...GENRES.map(({ id }) => id)]);
+  assert.equal(boxes.slice(1).reduce((sum, box) => sum + box.items.length, 0), items.length);
+  assert.ok(boxes.slice(1).every(({ key, items: list }) => list.every((item) => item.genre === key)));
+  assert.equal(crates([], true).length, GENRES.length + 2);
+});
+
+test('目盛り: 登録順は切りのよい番号、ほかは並びの区切り目に名前が付く', () => {
+  const marks = (sort: Parameters<typeof dialMarks>[1], list = select(items, { ...NO_FILTER, sort, desc: false }, [])) => dialMarks(list, sort);
+  assert.deepEqual(marks('added').slice(0, 3), [[0, '1'], [19, '20'], [39, '40']]);
+  assert.deepEqual(marks('title').map(([, name]) => name).slice(0, 4), ['あ', 'か', 'さ', 'た']);
+  assert.deepEqual(marks('fav').map(([, name]) => name), ['★', '☆']);
+  assert.deepEqual(marks('status').map(([, name]) => name), ['読書中', '未読', '読了']);
+  const list = [{ ...items[0], pages: 90 }, { ...items[0], pages: 250 }, { ...items[0], pages: 299 }, { ...items[0], pages: 0 }] as Item[];
+  assert.deepEqual(marks('pages', list), [[0, '0'], [1, '200'], [3, '未取得']]);
+  for (const sort of ['added', 'title', 'author', 'pages', 'rating', 'fav', 'status'] as const) assert.deepEqual(marks(sort, []), []);
+});
+
+test('書名の後ろの文庫名だけを、レーベルとして分ける', () => {
+  assert.deepEqual(splitLabel('架空の灯台 (架空文庫)'), { title: '架空の灯台', label: '架空文庫' });
+  assert.deepEqual(splitLabel('架空の灯台（架空新書）（上）'), { title: '架空の灯台（上）', label: '架空新書' });
+  assert.deepEqual(splitLabel('架空の灯台（上）'), { title: '架空の灯台（上）', label: '' });
+  assert.deepEqual(splitLabel('（架空文庫）'), { title: '（架空文庫）', label: '' }, '書名が空にはならない');
+});
+
+test('プレーヤーは 5 機種。どれにも名前・説明・夜と昼の配色があり、実在のブランド名は描かない', () => {
+  assert.deepEqual(Object.keys(DECKS), [...DECK_IDS]);
+  for (const [name, { label, note, palette }] of Object.entries(DECKS)) {
+    assert.ok(label && label.length <= 6 && note, `${name}: スマホで 5 つ並ぶ長さ`);
+    // 部屋の灯りは、書かなければ deck.ts の既定に戻る。機種の色は、片方のテーマにしか無いと前のテーマの色が残る
+    const own = (colours: object) => Object.keys(colours).filter((key) => !['key', 'keyI', 'env', 'shadow', 'ao', 'lamp'].includes(key)).sort();
+    assert.deepEqual(own(palette.light), own(palette.dark), name);
+  }
+  const folder = new URL('../src/record/decks/', import.meta.url);
+  assert.doesNotMatch(readdirSync(folder).map((file) => readFileSync(new URL(file, folder), 'utf8')).join(), /technics|eureka|jbl|sl-?1200/i);
+});
+
+test('アームは、軸から 215mm 離れた盤に 230mm の腕で届き、パイプの終わりがヘッドシェルの付け根に合う', () => {
+  assert.ok(Math.abs(Math.hypot(PIVOT.x - SPINDLE.x, PIVOT.z - SPINDLE.z) - 215) < 0.5);
+  assert.ok(Math.abs(Math.hypot(ARM_END.x - 44 * Math.sin(HEAD), ARM_END.z + 44 * Math.cos(HEAD)) - REACH) < 1e-9);
+  assert.ok(sPipe().getPointAt(1).distanceTo(ARM_END) < 1e-6);
+});
+
+// 画面なしで組み立てて、演出（stage.ts）との約束を確かめる
+const pen = (): object => new Proxy({} as Record<string | symbol, unknown>, {
+  get: (own, key) => (key in own ? own[key]
+    : key === 'createImageData' || key === 'getImageData' ? (...size: number[]) => ({ data: new Uint8ClampedArray(size.at(-2)! * size.at(-1)! * 4) })
+    : key === 'measureText' ? () => ({ width: 10 })
+    : /^create.*Gradient$/.test(String(key)) ? () => ({ addColorStop() {} }) : () => {}),
+});
+(globalThis as { document?: unknown }).document ??= { createElement: () => { const context = pen(); return { width: 0, height: 0, getContext: () => context }; } };
+
+for (const name of DECK_IDS) test(`${name}: 灯り・重さ・動きが、どの機種でも同じ約束を守る`, () => {
+  const { build, palette } = DECKS[name];
+  const kit = createKit(), model = build(kit);
+  const light = (theme: ThemeName) => ({ env: 1, shadow: 0.5, ao: 0.5, key: '#fff', keyI: 135, ...palette[theme] }) as Parameters<typeof model.setTheme>[0];
+  const meshes: Mesh<BufferGeometry, Material | Material[]>[] = [];
+  kit.body.traverse((part) => {
+    assert.ok(!(part instanceof Light), '灯りの数が変わると、画面中のシェーダが作り直しになる');
+    if (part instanceof Mesh) meshes.push(part);
+  });
+  const materials = (mesh: Mesh) => [mesh.material].flat();
+  assert.ok(model.toggle.length && model.toggle.every((part) => part instanceof Mesh), '本体の再生ボタンが押せる');
+  if (model.points) assert.equal(model.points.length, ARM_POINTS);
+  const triangles = meshes.reduce((sum, mesh) => sum + ((mesh.geometry.index ?? mesh.geometry.attributes.position!).count / 3) * (mesh instanceof InstancedMesh ? mesh.count : 1), 0);
+  assert.ok(triangles < 150000 && meshes.length < 160, `三角形 ${triangles}、部品 ${meshes.length}`);
+  assert.ok(!meshes.some((mesh) => materials(mesh).some((material) => 'transmission' in material && material.transmission)), 'transmission は画面をもう一度描くので使わない');
+
+  const pose = () => { kit.body.updateMatrixWorld(true); return meshes.flatMap((mesh) => [...mesh.matrixWorld.elements]); };
+  const run = (theme: ThemeName, k: number, angle: number, t: number) => {
+    model.setTheme(light(theme), theme);
+    model.power?.(k, light(theme));
+    model.spin?.(angle);
+    model.tick?.(t, k);
+    model.lid?.(k);
+    model.needle?.({ x: 60, z: 90, r: 143, lift: 1 - k });
+  };
+  for (const theme of ['dark', 'light', 'dark'] as const) for (const k of [0, 0.5, 1]) {
+    run(theme, k, k * 3, k * 7);
+    assert.ok(pose().every(Number.isFinite), `${theme} ${k}: 位置が壊れている`);
+  }
+  run('dark', 1, Math.PI * 2 - 1e-6, 5);
+  const before = pose();
+  run('dark', 1, 0, 5);
+  const after = pose();
+  assert.ok(Math.max(...before.map((v, i) => Math.abs(v - after[i]!))) < 0.02, 'プラッターの 1 周の継ぎ目で部品が飛ぶ');
+  model.tick?.(9.3, 0);
+  assert.ok(Math.abs(model.hover ?? 0) < 1e-9, '電源が落ちたら、盤は元の高さに戻る');
+
+  // 盤（半径 150、穴の半径 3.675）が真上から降りてくる道を、部品でふさがない
+  model.lid?.(0);
+  model.needle?.({ x: 60, z: 90, r: 143, lift: 1 });
+  kit.body.updateMatrixWorld(true);
+  const under = (part: Object3D, group: Object3D): boolean => { for (let up: Object3D | null = part; up; up = up.parent) if (up === group) return true; return false; };
+  const at = new Vector3();
+  for (const mesh of meshes) {
+    const turning = under(mesh, kit.platter);
+    if (materials(mesh)[0]!.transparent || under(mesh, kit.yaw) || (!turning && mesh instanceof InstancedMesh)) continue; // 光のにじみやガラスは、すり抜けて見えてよい
+    const points = mesh.geometry.attributes.position!;
+    for (let i = 0; i < points.count; i++) {
+      at.fromBufferAttribute(points, i).applyMatrix4(mesh.matrixWorld);
+      const far = Math.hypot(at.x - SPINDLE.x, at.z - SPINDLE.z);
+      assert.ok(at.y <= SPINDLE.y || (turning ? far < 3.675 : far > 151), `盤の通り道に部品がある (${at.toArray().map((v) => v.toFixed(1))})`);
+    }
+  }
+});

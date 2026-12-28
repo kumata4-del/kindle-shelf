@@ -1,216 +1,101 @@
-import {
-  BoxGeometry, CanvasTexture, CircleGeometry, Color, CylinderGeometry, Group, HemisphereLight, Mesh, MeshBasicMaterial, MeshStandardMaterial, PlaneGeometry, PointLight, RepeatWrapping, Scene, SpotLight, SRGBColorSpace, TorusGeometry, type Material, type Texture,
-} from 'three';
-import type { ModeId, ThemeId } from '../core/prefs.ts';
-import { woodCanvas } from '../study/wood.ts';
-import { CRATE, RING, WALL } from './layouts.ts';
+// 壁と床。灯りの計算は shared.ts の ROOM_GLSL にあり、床への映り込みと同じ式を使う
+import { Color, Mesh, PlaneGeometry, ShaderMaterial, type Scene, type Vector3 } from 'three';
+import type { ThemeName } from './decks/kit.ts';
+import { ROOM_GLSL, THEMES, WALL_Z, roomUniforms } from './shared.ts';
 
-interface Tone {
-  wall: string;
-  floor: string;
-  glow: string;
-  /** 部屋全体の明るさ、主灯、脇の灯り */
-  ambient: number;
-  key: number;
-  lamp: number;
-  /** 床の映り込みの濃さ */
-  gloss: number;
+const VERT = /* glsl */ `
+varying vec3 vW;
+void main() {
+  vec4 w = modelMatrix * vec4(position, 1.);
+  vW = w.xyz;
+  gl_Position = projectionMatrix * viewMatrix * w;
+}`;
+
+const surface = (color: string) => new ShaderMaterial({
+  uniforms: { ...roomUniforms },
+  vertexShader: VERT,
+  fragmentShader: /* glsl */ `
+varying vec3 vW;
+${ROOM_GLSL}
+float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+float noise(vec2 p) {
+  vec2 i = floor(p), f = fract(p); f = f * f * (3. - 2. * f);
+  return mix(mix(hash(i), hash(i + vec2(1, 0)), f.x), mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), f.x), f.y);
 }
-export const TONES: Record<ThemeId, Tone> = {
-  night: { wall: '#17110e', floor: '#0c0908', glow: '#ffb566', ambient: 0.55, key: 90, lamp: 16, gloss: 0.8 },
-  wood: { wall: '#4d5a4b', floor: '#4a2f1b', glow: '#ffd08a', ambient: 1.25, key: 105, lamp: 9, gloss: 0.87 },
-  nordic: { wall: '#e9e5dc', floor: '#d3c4a9', glow: '#fff0d6', ambient: 1.75, key: 58, lamp: 3, gloss: 0.9 },
-};
+void main() {
+  vec3 col;
+  ${color}
+  gl_FragColor = vec4(col, 1.);
+  #include <colorspace_fragment>
+  gl_FragColor.rgb += dither(gl_FragCoord.xy);
+}`,
+});
 
-const woods = new Map<ThemeId, Texture>();
-export function woodTexture(theme: ThemeId): Texture {
-  let texture = woods.get(theme);
-  if (!texture) {
-    texture = new CanvasTexture(woodCanvas(theme));
-    texture.colorSpace = SRGBColorSpace;
-    texture.wrapS = texture.wrapT = RepeatWrapping;
-    texture.anisotropy = 4;
-    woods.set(theme, texture);
+const WALL = /* glsl */ `
+  col = wallColor(vW);
+  // dark: 縦の木製ルーバー。1 本ごとに木目の濃さを変え、間は奥の闇
+  float n = (vW.x + uPan.x) / .2, id = floor(n), x = fract(n) - .5, aa = fwidth(n);
+  float face = 1. - smoothstep(.33 - aa, .33 + aa, abs(x));
+  float round = .62 + .5 * sqrt(max(0., 1. - sq(x / .36))) - x * .35;
+  float grain = .78 + .34 * hash(vec2(id, 3.)) + .22 * (noise(vec2((vW.x + uPan.x) * 34., vW.y * 1.3 + id * 7.)) - .5);
+  vec3 slats = col * mix(.10, round * grain, face);
+  // light: 漆喰のごくわずかなコテむら
+  vec3 plaster = col * (.988 + .024 * noise(vW.xy * vec2(2.3, 1.7)) + .008 * noise(vW.xy * 19.));
+  col = mix(slats, plaster, uLight);
+  // 選んだ 1 枚へ、真上から細く絞った灯りを落とす
+  if (uSpot.w > 0.) {
+    float t = uSpot.y + 2.3 - vW.y;
+    float cone = (1. - smoothstep(.45, 1., abs(vW.x - uSpot.x) / (.22 + max(t, 0.) * .52))) * smoothstep(0., .7, t) * exp(-max(0., t - 1.) * .42);
+    col += uWall * uGlow * cone * uSpot.w * mix(.62, .28, uLight) * mix(mix(.25, 1., face), 1., uLight);
   }
-  return texture;
-}
+  // 床との取り合いの陰
+  col *= mix(.45, 1., smoothstep(0., mix(.9, .35, uLight), vW.y + .12));`;
 
-/** 壁に落ちる灯り。中心から外へ消えていく丸い光の板 */
-let glow: Texture | null = null;
-function glowTexture(): Texture {
-  if (glow) return glow;
-  const canvas = document.createElement('canvas');
-  canvas.width = canvas.height = 256;
-  const c = canvas.getContext('2d')!;
-  const light = c.createRadialGradient(128, 128, 0, 128, 128, 128);
-  for (const [at, alpha] of [[0, 0.85], [0.25, 0.5], [0.55, 0.16], [1, 0]] as const) light.addColorStop(at, `rgba(255,255,255,${alpha})`);
-  c.fillStyle = light;
-  c.fillRect(0, 0, 256, 256);
-  glow = new CanvasTexture(canvas);
-  return glow;
-}
+const FLOOR = /* glsl */ `
+  col = floorColor(vW);
+  // 研ぎ出しの石の粒（light のみ）。遠くでは平均色へ溶かしてちらつきを防ぐ
+  float px = fwidth(vW.x) + fwidth(vW.z);
+  float speck = noise(vW.xz * 46.) * .6 + noise(vW.xz * 17.) * .4;
+  col *= 1. + (speck - .5) * .06 * uLight * (1. - smoothstep(.004, .022, px));
+  // dark のカウンターは黒く染めた無垢板。灯りの当たるところだけ木目が浮く
+  float board = noise(vec2(vW.x * .9, vW.z * 26.)) * .55 + noise(vec2(vW.x * 2.6 + 7., vW.z * 90.)) * .45;
+  col *= 1. + (board - .5) * .75 * (1. - uLight) * min(1., deckPool(vW) * 1.6);
+  col *= mix(.55, 1., smoothstep(0., 1.1, vW.z - WALL_Z));`;
 
-/** 部屋と什器。魅せ方ごとの什器は groups に入れ、使うものだけを見せる */
-export class Room {
-  readonly scene = new Scene();
-  readonly key = new SpotLight('#fff', 1, 0, 0.62, 0.7, 1.6);
-  /** 映り込みを上に重ねて沈ませる、半透明の床 */
-  readonly floor = new Mesh(new PlaneGeometry(80, 60), new MeshStandardMaterial({ transparent: true, roughness: 0.5, metalness: 0.1 }));
-  private readonly wall = new Mesh(new PlaneGeometry(120, 40), new MeshStandardMaterial({ roughness: 0.95 }));
-  private readonly ambient = new HemisphereLight('#fff', '#8a7a68', 1);
-  private readonly lamps = [new PointLight('#fff', 1, 16, 1.6), new PointLight('#fff', 1, 16, 1.6)];
-  private readonly pools: Mesh[] = [];
-  private readonly groups: Record<ModeId, Group> = { flow: new Group(), crate: new Group(), wall: new Group(), ring: new Group() };
-  private readonly wood = new MeshStandardMaterial({ roughness: 0.62 });
-  private readonly brass = new MeshStandardMaterial({ color: '#b98d49', roughness: 0.34, metalness: 0.9 });
-  private readonly dark = new MeshStandardMaterial({ roughness: 0.9 });
-  private readonly strip = new MeshBasicMaterial();
-  private ledges: Mesh[] = [];
-  private rows = 0;
-  private mode: ModeId = 'flow';
+export function createRoom(scene: Scene) {
+  const wall = new Mesh(new PlaneGeometry(60, 20), surface(WALL));
+  wall.position.set(0, 10, WALL_Z);
+  const floor = new Mesh(new PlaneGeometry(60, 64), surface(FLOOR));
+  floor.rotation.x = -Math.PI / 2;
+  floor.position.set(0, 0, WALL_Z + 32); // ウォールでは、カメラもターンテーブルも壁から遠く離れる
+  // 鏡像は床より下に置くので、床は先に塗って深度を書かない
+  floor.renderOrder = -10;
+  // 壁は最後に塗り、ジャケットに隠れる部分の計算を省く
+  wall.renderOrder = 100;
+  floor.material.depthWrite = false;
+  scene.add(wall, floor);
 
-  constructor() {
-    const { scene, key, floor, wall } = this;
-    floor.rotation.x = -Math.PI / 2;
-    floor.position.y = -0.001;
-    floor.renderOrder = 2;
-    floor.receiveShadow = true;
-    wall.position.set(0, 12, -9);
-    wall.receiveShadow = true;
-    key.castShadow = true;
-    key.shadow.mapSize.set(1024, 1024);
-    key.shadow.camera.near = 2;
-    key.shadow.camera.far = 26;
-    key.shadow.bias = -0.0006;
-    key.shadow.normalBias = 0.02;
-    key.shadow.radius = 5;
-    this.lamps[0]!.position.set(-4.7, 2.5, -5.2);
-    this.lamps[1]!.position.set(4.7, 2.5, -5.2);
-    for (const x of [-4.7, 4.7]) {
-      const pool = new Mesh(new PlaneGeometry(9, 9), new MeshBasicMaterial({ map: glowTexture(), transparent: true, depthWrite: false }));
-      pool.position.set(x, 2.9, -8.9);
-      this.pools.push(pool);
-    }
-    scene.add(floor, wall, key, key.target, this.ambient, ...this.lamps, ...this.pools, ...Object.values(this.groups));
-    this.buildFlow();
-    this.buildCrate();
-    this.buildRing();
-  }
-
-  private box(group: Group, size: [number, number, number], at: [number, number, number], material: Material = this.wood): Mesh {
-    const mesh = new Mesh(new BoxGeometry(...size), material);
-    mesh.position.set(...at);
-    mesh.castShadow = mesh.receiveShadow = true;
-    group.add(mesh);
-    return mesh;
-  }
-
-  /** 両脇の床置きランプ */
-  private buildFlow(): void {
-    for (const side of [-1, 1]) {
-      const pole = new Mesh(new CylinderGeometry(0.03, 0.03, 2.2, 12), this.brass);
-      pole.position.set(side * 4.7, 1.1, -5.6);
-      const foot = new Mesh(new CylinderGeometry(0.42, 0.46, 0.07, 32), this.brass);
-      foot.position.set(side * 4.7, 0.035, -5.6);
-      const shade = new Mesh(new CylinderGeometry(0.34, 0.56, 0.62, 40, 1, true), this.strip);
-      shade.position.set(side * 4.7, 2.5, -5.6);
-      this.groups.flow.add(pole, foot, shade);
-    }
-  }
-
-  private buildCrate(): void {
-    const { half, back, front, lip } = CRATE;
-    const depth = front - back;
-    const middle = (front + back) / 2;
-    const group = this.groups.crate;
-    this.box(group, [half * 2 + 0.2, 0.08, depth], [0, 0, middle]);
-    for (const side of [-1, 1]) {
-      for (const y of [0.3, 0.83]) this.box(group, [0.09, 0.44, depth], [side * (half + 0.055), y, middle]);
-      for (const z of [back + 0.1, front - 0.1]) this.box(group, [0.13, 1.12, 0.13], [side * (half + 0.03), 0.53, z]);
-    }
-    this.box(group, [half * 2 + 0.2, 1.02, 0.09], [0, 0.52, back]);
-    this.box(group, [half * 2 + 0.2, lip, 0.09], [0, lip / 2, front]);
-    // 箱を載せる台
-    this.box(group, [9.5, 0.22, 8.6], [0, -0.16, -0.6]);
-  }
-
-  /** 円い台と、縁の灯り */
-  private buildRing(): void {
-    const { radius } = RING;
-    const plate = new Mesh(new CylinderGeometry(radius + 1.35, radius + 1.45, 0.2, 96), this.wood);
-    plate.position.set(0, -0.1, -radius);
-    plate.receiveShadow = true;
-    const edge = new Mesh(new TorusGeometry(radius + 1.42, 0.022, 8, 128), this.strip);
-    edge.rotation.x = Math.PI / 2;
-    edge.position.set(0, -0.16, -radius);
-    const inner = new Mesh(new CircleGeometry(radius - 1.2, 72), this.dark);
-    inner.rotation.x = -Math.PI / 2;
-    inner.position.set(0, 0.006, -radius);
-    inner.receiveShadow = true;
-    this.groups.ring.add(plate, edge, inner);
-  }
-
-  /** 壁の棚板。段数が変わったときだけ作り直す */
-  private buildWall(rows: number): void {
-    if (rows === this.rows) return;
-    this.rows = rows;
-    const group = this.groups.wall;
-    for (const mesh of this.ledges) {
-      mesh.geometry.dispose();
-      group.remove(mesh);
-    }
-    this.ledges = Array.from({ length: rows }, (_, row) => WALL.base + row * WALL.pitch - 1.06).flatMap((y) => [
-      this.box(group, [60, 0.09, 0.5], [0, y, 0.12]),
-      this.box(group, [60, 0.13, 0.05], [0, y + 0.06, 0.37]),
-    ]);
-  }
-
-  setMode(mode: ModeId, rows: number): void {
-    this.mode = mode;
-    for (const [id, group] of Object.entries(this.groups)) group.visible = id === mode;
-    if (mode === 'wall') this.buildWall(rows);
-    const flat = mode === 'flow' || mode === 'ring';
-    this.wall.position.z = mode === 'wall' ? -0.2 : mode === 'ring' ? -16 : -9;
-    this.floor.visible = mode !== 'wall';
-    this.floor.position.y = mode === 'crate' ? -0.28 : mode === 'ring' ? -0.21 : -0.001;
-    for (const pool of this.pools) pool.visible = mode === 'flow';
-    for (const lamp of this.lamps) lamp.visible = mode !== 'wall';
-    const { key } = this;
-    if (mode === 'wall') {
-      key.position.set(-1.5, rows * WALL.pitch + 4, 10);
-      key.target.position.set(0, (rows * WALL.pitch) / 2, 0);
-      key.angle = 0.85;
-    } else {
-      key.position.set(flat ? 1.6 : 2.6, flat ? 7.5 : 8.6, flat ? 7 : 4.6);
-      key.target.position.set(0, 0.8, mode === 'crate' ? -0.6 : 0);
-      key.angle = 0.62;
-    }
-    this.floor.material.opacity = mode === 'flow' ? this.gloss : 1;
-  }
-
-  private gloss = 0.8;
-  retheme(theme: ThemeId): void {
-    const tone = TONES[theme];
-    this.scene.background = new Color(tone.wall);
-    this.wall.material.color.set(tone.wall);
-    this.floor.material.color.set(tone.floor);
-    this.dark.color.set(tone.floor);
-    this.gloss = tone.gloss;
-    this.ambient.intensity = tone.ambient;
-    this.key.intensity = tone.key;
-    this.key.color.set(theme === 'night' ? '#ffe3bd' : '#fff4e4');
-    for (const lamp of this.lamps) {
-      lamp.intensity = tone.lamp;
-      lamp.color.set(tone.glow);
-    }
-    this.strip.color.set(tone.glow);
-    for (const pool of this.pools) {
-      const material = pool.material as MeshBasicMaterial;
-      material.color.set(tone.glow);
-      material.opacity = theme === 'night' ? 0.34 : 0.3;
-    }
-    this.wood.map = woodTexture(theme);
-    this.wood.needsUpdate = true;
-    this.setMode(this.mode, this.rows || 3);
-  }
+  const target = new Color().copy(roomUniforms.uAmb.value);
+  return {
+    setTheme(name: ThemeName) {
+      const t = THEMES[name];
+      roomUniforms.uWall.value.set(t.wall);
+      roomUniforms.uGlow.value.set(t.glow);
+      roomUniforms.uFloorNear.value.set(t.floorNear);
+      roomUniforms.uFloorFar.value.set(t.floorFar);
+      roomUniforms.uLight.value = t.light;
+    },
+    /** 中央ジャケットの色。部屋の灯りがゆっくり追いかける */
+    setTint(color: Color) { target.copy(color); },
+    /** ターンテーブルを照らす灯り。k=0..1 */
+    setDeck(k: number, position: Vector3) { roomUniforms.uDeck.value.set(position.x, position.y, position.z, k); },
+    /** まだ色が動いていれば true */
+    update(dt: number): boolean {
+      const c = roomUniforms.uAmb.value;
+      const gap = Math.max(Math.abs(c.r - target.r), Math.abs(c.g - target.g), Math.abs(c.b - target.b));
+      if (gap < 0.002) return false;
+      c.lerp(target, 1 - Math.exp(-dt * 3.2));
+      return true;
+    },
+  };
 }

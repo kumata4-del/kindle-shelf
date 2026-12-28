@@ -31,6 +31,18 @@ export const cleanTitle = (text: string): string => text.replace(EDITION, '').re
 /** 書名の後ろの「(文庫名)」や巻の説明を落とす。図書館の書誌に当てるときと、同じシリーズかを見るときに使う */
 export const searchTitle = (title: string): string => title.normalize('NFKC').replace(/[([【].*?[)\]】]/g, ' ').replace(/\s+/g, ' ').trim() || title;
 
+const LABEL = /文庫|新書|選書|叢書|携書|メチエ|ライブラリー|クラシックス|ブックス|バックス|ノンフィクション|コミックス|books?\b|出版|書房|書店|単行本/i;
+/** 「書名 (◯◯文庫) (上)」を、書名とレーベル（文庫・新書の名前）に分ける。レーベルが無ければ空文字 */
+export function splitLabel(full: string): { title: string; label: string } {
+  let label = '';
+  const title = full.replace(/\s*[(（]([^()（）]+)[)）](?=(?:\s*[(（][^()（）]+[)）])*\s*$)/g, (part, name: string, at: number) => {
+    if (label || !at || !LABEL.test(name)) return part;
+    label = name;
+    return '';
+  });
+  return { title, label };
+}
+
 /** 日付らしい文字列をミリ秒にする。読めなければ 0 */
 export function parseDate(value: unknown): number {
   const text = String(value ?? '').normalize('NFKC').trim();

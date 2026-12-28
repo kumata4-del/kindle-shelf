@@ -12,6 +12,9 @@ export const MODES = [
   { id: 'wall', name: 'ウォール' },
   { id: 'ring', name: 'リング' },
 ] as const;
+/** 3D のプレーヤーの機種。先頭が既定で、並びは切替ボタンと数字キーの順 */
+export const DECK_IDS = ['walnut', 'silver', 'halo', 'astral', 'skeleton'] as const;
+export type DeckId = (typeof DECK_IDS)[number];
 export type ThemeId = (typeof THEMES)[number]['id'];
 export type ModeId = (typeof MODES)[number]['id'];
 
@@ -24,13 +27,16 @@ export interface Prefs {
   swipe: boolean | null;
   zoom: number;
   mode: ModeId;
+  deck: DeckId;
+  /** 3D の効果音 */
+  sound: boolean;
   sort: Query['sort'];
   desc: boolean;
 }
 
 const KEY = `${BRAND.slug}.prefs`;
 export const ZOOM = { min: 0.6, max: 1.6, step: 0.2 };
-const DEFAULTS: Prefs = { view: 'study', theme: 'night', byGenre: true, swipe: null, zoom: 1, mode: 'flow', sort: 'added', desc: false };
+const DEFAULTS: Prefs = { view: 'record', theme: 'night', byGenre: true, swipe: null, zoom: 1, mode: 'flow', deck: 'walnut', sound: true, sort: 'added', desc: false };
 
 const saved = (): Partial<Prefs> => {
   try {
@@ -41,15 +47,18 @@ const saved = (): Partial<Prefs> => {
   }
 };
 
-function check(value: Partial<Prefs>): Prefs {
+export function check(value: Partial<Prefs>): Prefs {
   const one = <T>(list: readonly { id: T }[], id: unknown, or: T): T => list.find((item) => item.id === id)?.id ?? or;
   return {
-    view: value.view === 'record' ? 'record' : 'study',
+    // deck が無いのは、書斎本棚が既定だった版の設定。選んだものか区別できないので、一度だけ 3D から始める
+    view: value.view === 'study' && value.deck ? 'study' : 'record',
     theme: one<ThemeId>(THEMES, value.theme, DEFAULTS.theme),
     byGenre: value.byGenre !== false,
     swipe: typeof value.swipe === 'boolean' ? value.swipe : null,
     zoom: typeof value.zoom === 'number' ? Math.min(ZOOM.max, Math.max(ZOOM.min, value.zoom)) || 1 : 1,
     mode: one<ModeId>(MODES, value.mode, DEFAULTS.mode),
+    deck: DECK_IDS.find((id) => id === value.deck) ?? DEFAULTS.deck,
+    sound: value.sound !== false,
     sort: one<Query['sort']>(SORTS, value.sort, DEFAULTS.sort),
     desc: value.desc === true,
   };

@@ -81,5 +81,3 @@ export async function applyWood(theme: ThemeId): Promise<void> {
   document.documentElement.style.setProperty('--plank', plank!);
   document.documentElement.style.setProperty('--back', back!);
 }
-export const woodColors = (theme: ThemeId) => WOODS[theme];
-export const woodCanvas = (theme: ThemeId): HTMLCanvasElement => draw(WOODS[theme].plank, true, 11);

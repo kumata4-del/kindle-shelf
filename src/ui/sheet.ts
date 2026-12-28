@@ -85,7 +85,10 @@ export function toast(text: string, error = false): void {
   const note = h('div', { class: error ? 'toast error' : 'toast' }, h('span', {}, text), h('button', { type: 'button', class: 'plain', 'aria-label': '知らせを閉じる', onclick: () => note.remove() }, icon('close')));
   while (shelfOfToasts.childElementCount > 1) shelfOfToasts.firstElementChild!.remove();
   shelfOfToasts.append(note);
-  setTimeout(() => note.remove(), error ? 9000 : 5200);
+  setTimeout(() => {
+    note.classList.add('gone');
+    setTimeout(() => note.remove(), 200);
+  }, error ? 9000 : text.length > 20 ? 5200 : 3200);
 }
 dialog.addEventListener('close', () => {
   if (shelfOfToasts.childElementCount) document.body.append(shelfOfToasts);

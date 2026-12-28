@@ -7,7 +7,9 @@ import { searchTitle } from '../src/core/text.ts';
 import { GENRES, type Item } from '../src/core/types.ts';
 import { DESIGNS } from '../src/cover/draw.ts';
 import { contrast, paletteOf } from '../src/cover/palette.ts';
-import { limit, pose, positionOf, reach, shot, wallRows } from '../src/record/layouts.ts';
+import { MODES } from '../src/core/prefs.ts';
+import { layoutOf, wallRows, wallShot, type Pose } from '../src/record/layouts.ts';
+import { Quaternion, Vector3 } from 'three';
 import { arrange, thickness, UNKNOWN_WIDTH, visibleRows, type Shape } from '../src/study/layout.ts';
 
 const demo = demoLibrary();
@@ -72,27 +74,29 @@ test('背の文字は、どのジャンルのどの色でも読める濃さに�
 
 test('装丁の数は、選ぶ側の数と同じ', () => assert.equal(DESIGNS.length, DESIGN_COUNT));
 
-test('3D の 4 つの魅せ方: 位置は有限で、選んだ本が正面に来て、端より先へは進まない', () => {
-  for (const mode of ['flow', 'crate', 'wall', 'ring'] as const) {
-    for (const count of [1, 2, 7, 112, 2000]) {
-      for (const aspect of [0.46, 1.5, 2.6]) {
-        const rows = wallRows(aspect);
-        const { w, h } = shot(mode, aspect, rows);
-        assert.ok(w > 0 && h > 0);
-        for (const index of [0, Math.floor(count / 2), count - 1]) {
-          const position = positionOf(mode, index, rows);
-          assert.equal(limit(mode, position, count, rows), position);
-          const chosen = pose(mode, index, position, rows, count);
-          assert.ok(Math.abs(chosen.x) < 0.01 && Math.abs(chosen.turn) < 0.01, `${mode}: 選んだ本が正面にない`);
-          const [before, after] = reach(mode);
-          for (let i = Math.max(0, index - before); i < Math.min(count, index + after); i++) {
-            for (const at of [position, position + 0.4]) assert.ok(Object.values(pose(mode, i, at, rows, count)).every(Number.isFinite));
-          }
-        }
-        assert.equal(limit(mode, -9, count, rows), 0);
-        assert.ok(limit(mode, 1e9, count, rows) <= count - 1);
-      }
+test('3D の 4 つの魅せ方: 位置は有限で、選んだ本が正面に来て、左右・奥の並びが入れ替わらない', () => {
+  const at = (mode: (typeof MODES)[number]['id'], d: number, row = 0, rows = 1): Pose => {
+    const pose: Pose = { position: new Vector3(), quaternion: new Quaternion(), shade: 0, peek: 0 };
+    layoutOf(mode).pose(pose, d, row, rows);
+    return pose;
+  };
+  for (const { id } of MODES) {
+    for (const rect of [{ x: 0, y: 64, w: 1440, h: 600 }, { x: 0, y: 104, w: 390, h: 500 }, { x: 0, y: 50, w: 844, h: 240 }]) {
+      const { w, h, max } = layoutOf(id).shot?.(rect) ?? wallShot(wallRows(rect));
+      assert.ok(w > 0 && h > 0 && max > 0);
     }
+    const front = at(id, 0);
+    assert.ok(Math.abs(front.position.x) < 1e-9 && Math.abs(front.quaternion.y) < 1e-9, `${id}: 選んだ本が正面にない`);
+    const [before, after] = layoutOf(id).reach(6);
+    assert.ok(before > 0 && after > 0);
+    // 魅せ方の切替中は、描く範囲の外の姿勢も使う
+    for (let d = -2000; d <= 2000; d += Math.abs(d) < 20 ? 0.4 : 90) {
+      const { position, quaternion, shade, peek } = at(id, d);
+      assert.ok([...position, ...quaternion.toArray(), shade, peek].every(Number.isFinite), `${id} ${d}`);
+      assert.ok(Math.abs(quaternion.length() - 1) < 1e-6, `${id} ${d}: 向きが壊れている`);
+    }
+    const order = (d: number) => (id === 'crate' ? -at(id, d).position.z : at(id, d).position.x);
+    for (let d = 0; d < 3; d++) assert.ok(order(d + 1) > order(d), `${id}: ${d} 番目の隣が逆に並ぶ`);
   }
 });
 
