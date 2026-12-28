@@ -4,6 +4,9 @@ export interface Source {
   name: string;
   data: string | Buffer;
   store?: boolean;
+  /** このファイルだけに足す追加欄。見出しと、目次の行 */
+  extra?: Buffer;
+  rowExtra?: Buffer;
 }
 export interface MakeOptions {
   /** 長さを中身の後ろに書く。数字は控えの長さ（12・16・20・24） */
@@ -47,7 +50,7 @@ export function makeZip(sources: Source[], { descriptor = 0, both = false, zip64
     parts.push(...chunks);
     at += chunks.reduce((sum, chunk) => sum + chunk.length, 0);
   };
-  for (const { name, data, store } of sources) {
+  for (const { name, data, store, extra: own = Buffer.alloc(0), rowExtra = Buffer.alloc(0) } of sources) {
     const raw = Buffer.from(data);
     const packed = store ? raw : deflateRawSync(raw);
     const path = Buffer.from(name);
@@ -55,7 +58,7 @@ export function makeZip(sources: Source[], { descriptor = 0, both = false, zip64
     const flags = 0x800 | (descriptor ? 8 : 0);
     const start = at;
     const hidden = descriptor && !both;
-    const extra = Buffer.concat([zip64 && !hidden ? pack([2, 1], [2, 16], [8, raw.length], [8, packed.length]) : Buffer.alloc(0), more]);
+    const extra = Buffer.concat([zip64 && !hidden ? pack([2, 1], [2, 16], [8, raw.length], [8, packed.length]) : Buffer.alloc(0), more, own]);
     const size = zip64 && !hidden ? FULL : hidden ? 0 : -1;
     put(pack([4, 0x04034b50], [2, 20], [2, flags], [2, store ? 0 : 8], [4, 0], [4, hidden ? 0 : crc], [4, size < 0 ? packed.length : size], [4, size < 0 ? raw.length : size], [2, path.length], [2, extra.length]), path, extra);
     made.header[name] = start;
@@ -65,7 +68,7 @@ export function makeZip(sources: Source[], { descriptor = 0, both = false, zip64
       const wide = descriptor > 16 ? 8 : 4;
       put(...(descriptor % 12 === 4 || descriptor === 24 ? [pack([4, 0x08074b50])] : []), pack([4, crc], [wide, packed.length], [wide, raw.length]));
     }
-    const long = zip64 ? pack([2, 1], [2, 24], [8, raw.length], [8, packed.length], [8, start]) : Buffer.alloc(0);
+    const long = Buffer.concat([zip64 ? pack([2, 1], [2, 24], [8, raw.length], [8, packed.length], [8, start]) : Buffer.alloc(0), rowExtra]);
     directory.push(pack([4, 0x02014b50], [2, 20], [2, 20], [2, flags], [2, store ? 0 : 8], [4, 0], [4, crc], [4, zip64 ? FULL : packed.length], [4, zip64 ? FULL : raw.length], [2, path.length], [2, long.length], [2, 0], [2, 0], [2, 0], [4, 0], [4, zip64 ? FULL : start]), path, long);
   }
   made.directory = at;

@@ -73,7 +73,7 @@ const u64 = (view: DataView, at: number) => Number(view.getBigUint64(at, true));
 async function widen(read: Reader, entry: { size: number; packed: number; at?: number }, from: number, length: number, whole = false): Promise<void> {
   // 欄には、上限値になっている項目だけが、展開後・圧縮後・位置の順で並ぶ
   const missing = (['size', 'packed', 'at'] as const).filter((key) => entry[key] === FULL);
-  if (whole && length > LONGEST) throw broken();
+  if (length > LONGEST) throw broken();
   for (let at = from; (whole || missing.length) && at + 4 <= from + length;) {
     const head = await read(at, 4);
     const size = head.getUint16(2, true);

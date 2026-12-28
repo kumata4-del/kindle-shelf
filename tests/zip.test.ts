@@ -239,6 +239,25 @@ test('変わった名前のファイルやフォルダがあっても、ふつ�
   }
 });
 
+test('追加欄は、どのファイルの見出しでも目次でも 1,024 バイトまで。超えたら触れずに ZIP ごと断る', async () => {
+  const names = [sources[0]!.name, CREDENTIALS];
+  for (const [options, tail] of [[{}, false], [{ zip64: true }, false], [{ descriptor: 16 }, true]] as const) {
+    for (const [place, zip64Size] of [['extra', 20], ['rowExtra', 28]] as const) {
+      for (const name of names) {
+        for (const total of [1024, 1025]) {
+          // 中身のない印を付けた、形の正しい欄。ZIP64 の欄と合わせて total バイト
+          const extra = Buffer.alloc(total - ('zip64' in options ? zip64Size : 0));
+          extra.writeUInt16LE(0x5555, 0);
+          extra.writeUInt16LE(extra.length - 4, 2);
+          const made = makeZip(sources.map((one) => (one.name === name ? { ...one, [place]: extra } : one)), options);
+          const { files, touched } = await readAll(made.bytes, made.body[CREDENTIALS]!, { tail });
+          assert.deepEqual([files, touched], [total > 1024 ? null : wanted, 0], `${JSON.stringify(options)} ${name} の ${place} が ${total} バイト`);
+        }
+      }
+    }
+  }
+});
+
 test('終わりの分からない名前の認証情報があれば、触れずに断る。名前の長さがどれだけ短く書き換えられていても同じ', async () => {
   for (const name of ['Kindle/WiFi Credentials', 'wifi', 'Kindle/wifi.db', 'Kindle/Credentials.csv.bak', 'Kindle.Credentials/']) {
     const made = makeZip([sources[0]!, { name, data: SECRET, store: true }, sources[1]!]);
