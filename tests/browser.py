@@ -608,6 +608,7 @@ def record(tab):
         on = (dial['x'] + dial['width'] / 2, dial['y'] + dial['height'] / 2)
         swipe(tab, on, 0, 150); tab.rest(0.4)
         tab.check(roll() < before and slider('ring').input_value() == '0', '目盛りの上から縦に流しても、本は変わらない', f"{before} → {roll()}、{slider('ring').input_value()}")
+        tab.rest(1)  # 惰性が残ったまま下端へ飛ばすと、残りのぶんだけ戻される
         page.evaluate("document.querySelector('.halls').scrollTo(0, 1e6)"); tab.rest(0.4)
         swipe(tab, on, 100, 0); tab.rest(0.4)
         tab.check(int(slider('ring').input_value()) > 60 and roll() == before, '目盛りを横に払うと、本を選べる', slider('ring').input_value())
@@ -1363,7 +1364,7 @@ def flips(tab, name):
         at_crate(at); was = state(); swipe(tab, middle, 0, way * 90); tab.rest(0.6)
         tab.check(now() == at and abs(roll() - was[1]) > 30, f'{name}: {"先頭" if way < 0 else "末尾"}から先へ引くと、本は動かずページが流れる', f'{was} → {state()}')
         at_crate(at); turned(f'{"先頭" if way < 0 else "末尾"}から戻る向きへ短く払う', -way, 0, -way * 36, steps=4)
-        at_crate(at - way * 2); turned(f'{"先頭" if way < 0 else "末尾"}の 2 枚手前で速く払う', way * 2, 0, way * reach, low if way < 0 else top, **fast)
+        at_crate(at - way * 2); turned(f'{"先頭" if way < 0 else "末尾"}の 2 枚手前で速く払う', way * 2, 0, way * reach, **fast)  # 末尾の近くでは奥の本が減り、top は束の外になる
 
     # 盤をのせて、詳細を開いて閉じても、続きからめくれる
     at_crate(); turned('手前へ短く払う', 1, 0, 36, steps=4)
@@ -1405,6 +1406,35 @@ def flip(tab):
         chip = tab.page.locator('.cover-chip').get_by_label('案内を閉じる')
         if chip.is_visible(): chip.tap()
         flips(tab, name)
+    tab.start()
+
+
+@scene
+def gap(tab):
+    """平面の束は、ジャケットの形のとおり。ジャケットを並べる枠の空いた所から払うと、ページが流れる。Chrome は、すぐ外の指をジャケットに触れたとして送ってくる"""
+    tab.start(('--disable-3d-apis',), touch=True)
+    page, crate = tab.page, '.hall[data-layout=crate] '
+    tab.go('record'); tab.rest(1)
+    chip = page.locator('.cover-chip').get_by_label('案内を閉じる')
+    if chip.is_visible(): chip.tap()
+    slider = page.locator(crate + 'input[type=range]')
+    state = lambda: (int(slider.input_value()), page.evaluate("Math.round(document.querySelector('.halls').scrollTop)"))
+    last = int(slider.get_attribute('max'))
+    def pull(book, part, spot_in, dy):
+        """book 冊目を選んで、part の中の spot_in から縦に払う。触れた部品と、払う前と後の (本, ページの位置) を返す"""
+        page.keyboard.press('2'); tab.rest(0.9); slider.fill(str(book)); page.evaluate('document.activeElement.blur()'); tab.rest(0.5)
+        box = page.locator(crate + part).first.bounding_box(); x, y = spot_in(box['width'], box['height'])
+        spot, was = (box['x'] + x, box['y'] + y), state()
+        on = page.evaluate("([x, y]) => document.elementFromPoint(x, y).closest('.flat-jacket, .flat-row').className", spot)
+        swipe(tab, spot, 0, dy); tab.rest(0.7)
+        return on, was, state()
+    corner = lambda x: lambda w, h: (x * (w - 3) + 1.5, h * 0.08)
+    for book, where, spot_in, dy in ((last, '上端の真ん中', lambda w, h: (w / 2, 7), -60), (last, 'ジャケットの 4px 上', lambda w, h: (w / 2, h * 0.14 - 4), -60), (last, '左上', corner(0), -60), (40, '右上', corner(1), -60), (0, '左上', corner(0), 60)):
+        on, was, is_ = pull(book, '.flat-row', spot_in, dy)
+        tab.check(on == 'flat-row' and is_[0] == book and (was[1] - is_[1]) * dy > 30 * abs(dy), f'平面: {book + 1} 冊目で、枠の{where}の空いた所から{"上" if dy < 0 else "下"}へ払うと、ページが流れて本は変わらない', f'{on} {was} → {is_}')
+    for book, dy, want in ((last, -36, last - 1), (40, 36, 41)):
+        on, was, is_ = pull(book, '.flat-jacket', lambda w, h: (w / 2, 7), dy)
+        tab.check(on == 'flat-jacket' and is_ == (want, was[1]), f'平面: {book + 1} 冊目で、ジャケットの上端のすぐ内側から払うと、1 枚めくれてページは動かない', f'{on} {was} → {is_}')
     tab.start()
 
 

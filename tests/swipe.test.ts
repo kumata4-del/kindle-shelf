@@ -12,32 +12,34 @@ import './canvas.ts';
 const page = new EventTarget();
 Object.assign(globalThis, { BroadcastChannel: undefined, addEventListener: page.addEventListener.bind(page), MouseEvent: class extends Event { constructor(type: string, { clientX, clientY, detail, ...init }: MouseEventInit) { super(type, init); Object.assign(this, { clientX, clientY, detail }); } } });
 const { createHall } = await import('../src/record/hall.ts');
+const { FlatStage } = await import('../src/record/flat.ts');
 
 type Point = [x: number, y: number];
-interface Hand { at?: Point; end?: 'pointerup' | 'pointercancel'; pointerType?: string; pace?: number }
+interface Hand { at?: Point; end?: 'pointerup' | 'pointercancel'; pointerType?: string; pace?: number; target?: EventTarget }
 const line = (dx: number, dy: number, steps = 8): Point[] => Array.from({ length: steps }, (_, i) => [(dx * (i + 1)) / steps, (dy * (i + 1)) / steps]);
 
 /** 指。ブラウザと同じく、pointermove のすぐあとに touchmove を送る。返す held は、ページを流させなかった touchmove の数 */
 function hand(el: EventTarget, frame = (_ms: number): void => {}) {
   let clock = 1000;
-  const send = (type: string, [x, y]: Point, more: object = {}) => {
+  const send = (type: string, [x, y]: Point, { target, ...more }: { target?: EventTarget; [key: string]: unknown } = {}) => {
     const event = Object.assign(new Event(type, { cancelable: true }), { clientX: x, clientY: y, pointerId: 1, pointerType: 'touch', button: 0, isPrimary: true, detail: 1, touches: [{ clientX: x, clientY: y }], ...more });
     Object.defineProperty(event, 'timeStamp', { value: clock });
+    if (target) Object.defineProperty(event, 'target', { value: target }); // el の中の部品に触れて、el まで届いた
     el.dispatchEvent(event);
     return event;
   };
-  const swipe = (path: Point[], { at = [195, 300], end = 'pointerup', pointerType = 'touch', pace = 16 }: Hand = {}) => {
+  const swipe = (path: Point[], { at = [195, 300], end = 'pointerup', pointerType = 'touch', pace = 16, target }: Hand = {}) => {
     const spot = ([x, y]: Point): Point => [at[0] + x, at[1] + y];
     let held = 0;
-    send('pointerdown', at, { pointerType });
+    send('pointerdown', at, { pointerType, target });
     for (const point of path) {
       clock += pace;
       frame(pace);
-      send('pointermove', spot(point), { pointerType });
-      if (pointerType === 'touch') held += Number(send('touchmove', spot(point)).defaultPrevented);
+      send('pointermove', spot(point), { pointerType, target });
+      if (pointerType === 'touch') held += Number(send('touchmove', spot(point), { target }).defaultPrevented);
     }
-    send(end, spot(path.at(-1)!), { pointerType });
-    if (pointerType === 'touch') send(end === 'pointerup' ? 'touchend' : 'touchcancel', spot(path.at(-1)!), { touches: [], changedTouches: [{ clientX: spot(path.at(-1)!)[0], clientY: spot(path.at(-1)!)[1] }] });
+    send(end, spot(path.at(-1)!), { pointerType, target });
+    if (pointerType === 'touch') send(end === 'pointerup' ? 'touchend' : 'touchcancel', spot(path.at(-1)!), { target, touches: [], changedTouches: [{ clientX: spot(path.at(-1)!)[0], clientY: spot(path.at(-1)!)[1] }] });
     return held;
   };
   /** ページか、ほかの物が流れた */
@@ -343,4 +345,41 @@ test('マウスと、ほかの棚は前のまま: クレートを横に引けば
   const flow = hall('flow');
   assert.equal(flow.swipe(line(-300, 0)), 0);
   assert.ok(flow.made.index > 41, String(flow.made.index));
+});
+
+// ---------- 平面の棚
+/** 平面の棚が使うぶんだけの、画面の部品 */
+class Part extends EventTarget {
+  up: Part | null = null;
+  kids: Part[] = [];
+  name = '';
+  style = { cssText: '' };
+  setAttribute(key: string, value: string) { if (key === 'class') this.name = value; }
+  append(...kids: Part[]) { for (const kid of kids) kid.up = this; this.kids.push(...kids); }
+  replaceChildren(...kids: Part[]) { this.kids = []; this.append(...kids); }
+  closest(selector: string): Part | null { return `.${this.name}` === selector ? this : this.up?.closest(selector) ?? null; }
+  setPointerCapture() {}
+}
+
+test('平面のクレートは、ジャケットの上でだけめくれる。ジャケットを並べる枠の空いた所と、その外では、ページが流れる', (t) => {
+  Object.assign(globalThis, { Node: Part, devicePixelRatio: 1, cancelAnimationFrame() {} });
+  Object.assign(document, { fonts: { load: () => new Promise(() => {}) } }); // 書体を待たせておけば、表紙は描かれない
+  t.mock.method(document, 'createElement', () => new Part());
+  const art = { flow: new Part(), crate: new Part(), wall: new Part(), ring: new Part() }, seen: number[] = [];
+  const events = { hall: () => ({ onIndex: (i: number) => seen.push(i), onFlip() {} }), onCue() {} };
+  const stage = new FlatStage(art as never, new Part() as never, events as never, true);
+  const last = items.length - 1, at = hand(art.crate), row = art.crate.kids[0];
+  stage.setView('crate', [{ name: 'すべて', items, at: last }], 0, last);
+  assert.deepEqual([row.name, row.kids.map(({ name }) => name)], ['flat-row', ['flat-jacket']], '末尾では、1 枚だけが枠の下寄りに置かれる');
+  const cover = row.kids[0].kids[0];
+  let under: Part | null = null; // 指の真下にある部品。target は、ブラウザが触れたとみなした部品
+  Object.assign(document, { elementFromPoint: () => under });
+  for (const [on, target] of [[row, row], [art.crate, art.crate], [row, cover], [null, cover]] as const) {
+    under = on;
+    assert.equal(at.swipe(line(0, -60), { target }), 0, 'ページが流れる。Chrome が、近くのジャケットに触れたとみなしても');
+  }
+  assert.deepEqual(seen, []);
+  under = cover;
+  assert.equal(at.swipe(line(0, -36), { target: cover }), 8, 'ジャケットの上なら、めくれる');
+  assert.deepEqual(seen, [last - 1]);
 });

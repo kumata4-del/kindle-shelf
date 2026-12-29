@@ -32,7 +32,8 @@ export class FlatStage implements Stage {
       hall.el.append(hall.row);
       if (hall.name === 'crate') {
         onPull(hall.el, {
-          on: (e) => e.target !== hall.el, // ジャケットの外は、ページのもの
+          // 並べる枠（.flat-row）の空いた所は、ページのもの。Chrome は 8px ほど外の指もジャケットに触れたとして送るので、e.target では決めない
+          on: (e) => !!document.elementFromPoint(e.clientX, e.clientY)?.closest('.flat-jacket'),
           get at() { return hall.pos; },
           get last() { return hall.items.length - 1; },
           pull: (to) => this.riffle(hall, to),
