@@ -1,15 +1,18 @@
 import { bare, searchTitle, toIsbn10, toIsbn13 } from './text.ts';
 
 /*
- * 詳細画面の「書誌を再検索」を押したときだけ、その 1 冊を公開の書誌で調べる。ほかの場所からは呼ばない。
- * 送るのは、欄に入っている書名か ISBN と、表紙を探すための番号だけ。
- *   openBD       ISBN から書名・著者・ページ数
- *   CiNii Books  書名か ISBN から書名・著者・ページ数
- *   Amazon の画像 番号から表紙（openBD の表紙は、端末への保存をブラウザに許していないので使えない）
+ * 外部と通信するのは、このファイルだけ。呼ぶのは次の 2 か所。
+ *   詳細画面の「書誌を再検索」        押したときだけ、その 1 冊を調べる
+ *   表紙の自動取得（cover/real.ts）   自分の本棚で、設定が入っているあいだだけ。デモの本では呼ばない
+ * 送るのは、書名・著者名・本の番号（ASIN か ISBN）だけ。
+ *   openBD        ISBN から書名・著者・ページ数
+ *   CiNii Books   書名か ISBN から書名・著者・ページ数・ISBN
+ *   Amazon の画像、Open Library   番号から表紙（openBD・国会図書館・Google の画像は、ほかのサイトでの読み取りをブラウザに許していないので使えない）
  */
 const OPENBD = 'https://api.openbd.jp/v1/get';
 const CINII = 'https://ci.nii.ac.jp';
 const COVERS = 'https://images-na.ssl-images-amazon.com/images/P';
+const OPEN_LIBRARY = 'https://covers.openlibrary.org/b/isbn';
 const TIMEOUT = 12000;
 
 export interface Candidate {
@@ -31,14 +34,14 @@ export interface Found {
 /** 画面に出す理由。failed は通信できなかった先があるという印 */
 export type LookupResult = { state: 'offline' | 'failed' | 'none' } | ({ state: 'found' } & Found);
 
-async function get(url: string, signal: AbortSignal): Promise<Response | null> {
-  try {
-    const response = await fetch(url, { signal: AbortSignal.any([signal, AbortSignal.timeout(TIMEOUT)]), credentials: 'omit', referrerPolicy: 'no-referrer' });
-    return response.ok ? response : null;
-  } catch {
-    return null;
-  }
+/** 載っていなければ null。通信できないか、混んでいて断られたときは投げる */
+async function request(url: string, signal: AbortSignal): Promise<Response | null> {
+  const response = await fetch(url, { signal: AbortSignal.any([signal, AbortSignal.timeout(TIMEOUT)]), credentials: 'omit', referrerPolicy: 'no-referrer' });
+  if (response.ok) return response;
+  if (response.status >= 500 || [403, 408, 429].includes(response.status)) throw new Error(String(response.status));
+  return null;
 }
+const get = (url: string, signal: AbortSignal): Promise<Response | null> => request(url, signal).catch(() => null);
 const getJson = async (url: string, signal: AbortSignal): Promise<any> => (await get(url, signal))?.json().catch(() => null) ?? null;
 
 const first = (value: any): string => {
@@ -96,21 +99,51 @@ export function readCinii(data: any): Candidate[] {
   }];
 }
 
+const NCID = /\/ncid\/([A-Z0-9]+)$/;
 async function searchCinii(query: string, signal: AbortSignal): Promise<Candidate[] | null> {
   const list = await getJson(`${CINII}/books/opensearch/search?${query}&count=5&format=json`, signal);
   if (!list) return null;
   const items: any[] = list['@graph']?.[0]?.items ?? [];
   const records = await Promise.all(items.slice(0, 5).map((item) => {
-    const id = String(item?.['@id'] ?? '').match(/\/ncid\/([A-Z0-9]+)$/)?.[1];
+    const id = String(item?.['@id'] ?? '').match(NCID)?.[1];
     return id ? getJson(`${CINII}/ncid/${id}.json`, signal) : null;
   }));
   return records.flatMap(readCinii);
 }
 
 /** 表紙が無い番号には、1×1 の空の画像が返ってくる */
-async function fetchCover(code: string, signal: AbortSignal): Promise<Blob | null> {
-  const blob = await (await get(`${COVERS}/${code}.09.LZZZZZZZ.jpg`, signal))?.blob().catch(() => null);
+async function image(url: string, signal: AbortSignal): Promise<Blob | null> {
+  const blob = await (await request(url, signal))?.blob();
   return blob && blob.type.startsWith('image/') && blob.size > 1000 ? blob : null;
+}
+
+// --- 表紙の自動取得。どれも、見つからなければ空を返し、通信できなければ投げる
+/** ASIN か ISBN から、Amazon の画像。大きいほうが無い本もある */
+export async function coverByNumber(id: string, signal: AbortSignal): Promise<Blob | null> {
+  const code = /^B[A-Z0-9]{9}$/.test(id) ? id : toIsbn10(toIsbn13(id));
+  if (!code) return null;
+  return await image(`${COVERS}/${code}.09._SCRM_SL720_.jpg`, signal) ?? await image(`${COVERS}/${code}.09.LZZZZZZZ.jpg`, signal);
+}
+export const coverByIsbn = (isbn13: string, signal: AbortSignal): Promise<Blob | null> => image(`${OPEN_LIBRARY}/${isbn13}-L.jpg`, signal);
+
+/** 書名と著者で CiNii Books を引き、書名がぴったり同じ本の ISBN と書誌番号を返す */
+export async function findIsbn(title: string, author: string, signal: AbortSignal): Promise<{ isbns: string[]; ncid: string }> {
+  const name = searchTitle(title);
+  const list = await (await request(`${CINII}/books/opensearch/search?title=${encodeURIComponent(name)}${author && `&author=${encodeURIComponent(author)}`}&count=20&format=json`, signal))?.json();
+  const same = [list?.['@graph']?.[0]?.items ?? []].flat().filter((item: any) => bare(first(item?.title)) === bare(name));
+  if (!same.length || (!author && same.length > 1)) return { isbns: [], ncid: '' }; // 著者が分からず同名の本が並んだら、どれか決められない
+  const parts = same.flatMap((item: any) => [item['dcterms:hasPart'] ?? []].flat());
+  return {
+    isbns: [...new Set(parts.map((part: any) => toIsbn13(String(part?.['@id'] ?? '').replace('urn:isbn:', ''))).filter(Boolean))],
+    ncid: String(same[0]['@id'] ?? '').match(NCID)?.[1] ?? '',
+  };
+}
+export const pagesByNcid = async (ncid: string, signal: AbortSignal): Promise<number> => readCinii(await (await request(`${CINII}/ncid/${ncid}.json`, signal))?.json())[0]?.pages ?? 0;
+
+/** ISBN をまとめて openBD に渡し、ページ数の載っている本だけを返す */
+export async function pagesByIsbn(isbns: string[], signal: AbortSignal): Promise<Map<string, number>> {
+  const list = await (await request(`${OPENBD}?isbn=${isbns.join()}`, signal))?.json();
+  return new Map([list ?? []].flat().flatMap((record: any) => readOpenBd([record])).filter(({ isbn, pages }) => isbn && pages).map(({ isbn, pages }) => [isbn, pages]));
 }
 
 export async function lookup(id: string, text: string, author: string, signal: AbortSignal): Promise<LookupResult> {
@@ -126,8 +159,8 @@ export async function lookup(id: string, text: string, author: string, signal: A
 
   const near = (item: Candidate) => Number(isbn ? item.isbn === isbn : bare(item.title) === bare(title));
   const candidates = answers.flatMap((list) => list ?? []).sort((a, b) => near(b) - near(a) || Number(b.pages > 0) - Number(a.pages > 0));
-  const codes = [/^B[A-Z0-9]{9}$/.test(id) ? id : toIsbn10(id), toIsbn10(isbn), ...candidates.filter(near).map((item) => toIsbn10(item.isbn))];
-  const covers = await Promise.all([...new Set(codes.filter(Boolean))].slice(0, 3).map((code) => fetchCover(code, signal)));
+  const codes = [/^B[A-Z0-9]{9}$/.test(id) ? id : toIsbn13(id), isbn, ...candidates.filter(near).map((item) => item.isbn)];
+  const covers = await Promise.all([...new Set(codes.filter(Boolean))].slice(0, 3).map((code) => coverByNumber(code, signal).catch(() => null)));
   const images = covers.filter((blob) => blob !== null);
   if (candidates.length || images.length) return { state: 'found', candidates: candidates.slice(0, 5), covers: images };
   return { state: answers.every((list) => list === null) ? 'failed' : 'none' };

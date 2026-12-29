@@ -33,9 +33,9 @@ test('保存領域が使えなくても、デモと行き来するあいだ自�
 test('自分の本棚を開けないときは、消したことにも取り込んだことにもせず、元の本棚のまま知らせる', async () => {
   const real = new IDBFactory();
   let blocked = false;
-  Object.assign(globalThis, { indexedDB: { open: (name: string) => {
+  Object.assign(globalThis, { indexedDB: { open: (name: string, version: number) => {
     if (blocked && name.endsWith('-mine')) throw new Error('blocked');
-    return real.open(name, 1);
+    return real.open(name, version);
   } } });
   const store = new Store();
   await store.open('demo');

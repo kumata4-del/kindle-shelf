@@ -1,10 +1,13 @@
 import { DESIGNS } from '../cover/draw.ts';
 import { paletteOf } from '../cover/palette.ts';
-import { coverCanvas, paint, shrinkImage } from '../cover/view.ts';
+import { shrinkImage } from '../cover/image.ts';
+import { wish } from '../cover/real.ts';
+import { coverCanvas, paint } from '../cover/view.ts';
 import { lookup, type Candidate } from '../core/lookup.ts';
+import { prefs } from '../core/prefs.ts';
 import { store } from '../core/store.ts';
-import { isDay, searchTitle, today } from '../core/text.ts';
-import { GENRES, STATUSES, type GenreId, type Item, type Note } from '../core/types.ts';
+import { isDay, searchTitle, timeText, today } from '../core/text.ts';
+import { GENRES, STATUSES, WEB_COVER, type GenreId, type Item, type Note } from '../core/types.ts';
 import { actions } from './actions.ts';
 import { choices, h, icon, options, stars } from './dom.ts';
 import { newShelfForm, refreshToggles, shelfToggles } from './shelves.ts';
@@ -71,6 +74,7 @@ export function openDetail(id: string): void {
     },
   });
   const pagesNote = h('span', { class: 'hint' });
+  const readTime = h('p', { class: 'read-time' });
   const title = h('input', {
     type: 'text', id: 'detail-title', maxlength: 500,
     // 空にしたら、取り込んだときの書名に戻す
@@ -92,7 +96,15 @@ export function openDetail(id: string): void {
     },
   });
   const drop = ({ image: _, ...note }: Note): Note => note;
-  const unimage = h('button', { type: 'button', onclick: () => void attempt(store.update(id, drop, null)) }, '画像を外す');
+  // 自動の表紙は、いま割り当てられている装丁を本人が選んだことにして外す。そうしないと、すぐまた付く
+  const unimage = h('button', { type: 'button', onclick: () => void attempt(item.image === WEB_COVER ? store.set(id, { design: item.design }) : store.update(id, drop, null)) }, '画像を外す');
+  const real = h('button', {
+    type: 'button',
+    onclick: () => void attempt(store.update(id, ({ image: _a, design: _b, ...note }) => note, null).then(() => {
+      if (store.needsCover(id)) toast('本物の表紙が見つかると、ここに出ます。');
+      wish([id]);
+    })),
+  }, '本物の表紙に戻す');
   // ボタンは作り直さず、絵だけを描き直す。書名の欄から直接ここを押しても、クリックが届くように
   const samples = DESIGNS.map((_, i) => coverCanvas({ ...item, design: i, image: '' }, 52));
   designs.append(...DESIGNS.map(({ name }, i) => h('button', {
@@ -180,6 +192,10 @@ export function openDetail(id: string): void {
     fill(names, item.author);
     genre.value = item.genre;
     unimage.hidden = !item.image;
+    // まだ集めていなくても、これから探せる本なら出す。ただし、本人の画像を、あるか分からない表紙と引き換えに消させない
+    real.hidden = item.image === WEB_COVER || !(store.hasArt(id) || (!item.image && store.library === 'mine' && prefs.covers && !store.hasMiss(id) && !store.needsCover(id)));
+    readTime.hidden = !item.minutes;
+    readTime.replaceChildren('累計読書時間 ', h('b', {}, timeText(item.minutes)));
     refreshToggles(toggles);
     const look = [item.title, item.author, item.genre, item.design, item.image].join('\n');
     if (look === painted) return;
@@ -221,14 +237,15 @@ export function openDetail(id: string): void {
         h('div', { class: 'pair' },
           field('読了日', doneOn, now),
           field('ページ数', pages, pagesNote)),
+        readTime,
         h('div', { class: 'field wide' }, h('label', { for: memo.id }, '一言メモ'), memo),
         h('div', { class: 'field wide' }, h('span', { class: 'label' }, 'カスタム棚'), toggles, newShelfForm('作って入れる', (shelf) => void attempt(store.putOnShelf(id, shelf, true)))),
         h('details', { class: 'fix' }, h('summary', {}, '書誌と表紙を直す'),
           h('div', { class: 'field wide' }, h('label', { for: title.id }, '書名'), title),
           h('div', { class: 'field wide' }, h('label', { for: names.id }, '著者（複数なら「、」で区切る）'), names),
           h('div', { class: 'field wide' }, h('label', { for: genre.id }, 'ジャンル'), genre),
-          h('div', { class: 'field wide' }, h('span', { class: 'label' }, '表紙'), designs, h('div', { class: 'row' }, h('button', { type: 'button', onclick: () => picker.click() }, icon('image'), '画像を選ぶ'), unimage, picker)),
-          seek, undo),
+          h('div', { class: 'field wide' }, h('span', { class: 'label' }, '表紙'), designs, h('div', { class: 'row' }, h('button', { type: 'button', onclick: () => picker.click() }, icon('image'), '画像を選ぶ'), unimage, real, picker)),
+          store.library === 'mine' && seek, undo), // デモの本は実在しない。デモを見ているあいだは、どこにも聞かない
         item.added > 0 && h('p', { class: 'hint' }, `${dateText(item.added)} に入手`))),
   });
 }

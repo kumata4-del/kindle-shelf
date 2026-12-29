@@ -8,9 +8,11 @@ import { NO_FILTER, select, SORTS, type SortId } from './core/query.ts';
 import { store, type Change } from './core/store.ts';
 import { GENRES, STATUSES, type GenreId, type Item, type Status } from './core/types.ts';
 import type { RecordView } from './record/view.ts';
+import { startCovers } from './cover/real.ts';
 import { StudyView } from './study/view.ts';
 import { applyWood } from './study/wood.ts';
 import { actions } from './ui/actions.ts';
+import { coverChip } from './ui/covers.ts';
 import { acceptDrops, openData } from './ui/data.ts';
 import { openDetail } from './ui/detail.ts';
 import { choices, h, icon, options } from './ui/dom.ts';
@@ -89,7 +91,7 @@ const top = h('header', { class: 'top' },
   own,
   light,
   h('button', { type: 'button', class: 'tap data', 'aria-label': '本棚のデータ', title: '取り込み・バックアップ・消去', onclick: () => void openData() }, icon('data')));
-document.body.append(top, tools, main);
+document.body.append(top, tools, main, coverChip());
 
 /** 3D では、ジャンルを上の帯に出しておく。帯に入らない幅では、絞り込みの小窓に入れる */
 const narrow = matchMedia('(max-width: 820px)');
@@ -151,7 +153,7 @@ async function show(view: 'study' | 'record', play = ''): Promise<void> {
     try {
       const { RecordView } = await import('./record/view.ts');
       if (!record) {
-        record = new RecordView({ top, open: openDetail, clear: clearFilters, genre: (id) => { query.genre = id; refresh(true); }, closeTools: () => toggleTools(false) });
+        record = new RecordView({ top, open: openDetail, clear: clearFilters, closeTools: () => toggleTools(false) });
         top.prepend(record.back);
         search.parentElement!.before(record.decks);
         light.after(record.mute);
@@ -220,17 +222,19 @@ function syncTools(): void {
 
 /** 棚の見た目に関わる値だけを並べたもの。メモを打つたびに本棚を作り直さないために見比べる */
 const lookOf = (list: Item[]) => list.map((item) => `${item.id}\t${item.title}\t${item.author}\t${item.genre}\t${item.pages}\t${item.fav}\t${item.design}\t${item.image}`).join('\n');
-let look = '';
+/** 最後に並べたときのジャンル。まだ並べていなければ null */
+let shown: GenreId | 'all' | null = null;
 
 /** 条件か本が変わったときに、両方の画面へ同じ並びを渡す。moved なら棚の先頭へ戻す。start=false なら、3D では見ていた本を選び続ける */
 function refresh(moved = false, start = moved): void {
   if (query.shelf && !store.shelves.some(({ id }) => id === query.shelf)) query.shelf = '';
+  // 前の見た目は、いまの本から作る。届いた表紙は、並べ直さずに本へ書き足してある
+  const before = lookOf(all);
   all = select(store.items, { ...query, genre: 'all' }, store.shelves);
   items = query.genre === 'all' ? all : all.filter((item) => item.genre === query.genre);
   syncTools();
-  const next = query.genre + lookOf(all);
-  const same = next === look;
-  look = next;
+  const same = query.genre === shown && lookOf(all) === before;
+  shown = query.genre;
   if (same) {
     if (prefs.view === 'record') record?.refresh(all);
     return;
@@ -244,7 +248,12 @@ applyTheme();
 document.body.dataset.view = prefs.view; // 本棚を読み込むあいだも、これから出す画面の帯にしておく
 let library = store.library;
 store.onChange((change: Change) => {
-  if (store.library !== library) {
+  if (change.art) {
+    const ids = new Set(change.ids);
+    if (!ids.size) return;
+    study.repaint(ids);
+    record?.repaint(ids);
+  } else if (store.library !== library) {
     // 本棚ごと入れ替わった。前の本棚の絞り込みと、開いている詳細を残さない
     library = store.library;
     Object.assign(query, NO_FILTER);
@@ -256,6 +265,7 @@ void store.start().then(() => {
   library = store.library;
   refresh();
   void show(prefs.view);
+  startCovers();
   if (store.volatile) toast('このブラウザでは記録を保存できません。画面を閉じると、変更は消えます。', true);
 });
 // スマホの向きを変えると、横に流すかどうかが自動で変わる

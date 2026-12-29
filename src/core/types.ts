@@ -60,7 +60,12 @@ export interface Note {
   image?: string;
   /** 入っているカスタム棚の id */
   shelves?: string[];
+  /** 読書タイマーで積んだ、累計の読書時間（分） */
+  minutes?: number;
 }
+
+/** 自動で集めた本物の表紙を使っている本の image。本人が入れた画像（Note.image）とは、保存する表も分ける */
+export const WEB_COVER = 'web';
 
 export interface Shelf {
   id: string;
@@ -88,6 +93,8 @@ export interface Item {
   design: number;
   image: string;
   shelves: string[];
+  /** 累計の読書時間（分） */
+  minutes: number;
   /** 同じシリーズの巻がそろう番号。装丁・背の高さ・地の色のもとになる。書名を直しても変わらない */
   series: number;
   /** 検索用に畳んだ文字列（書名・著者・読み・メモ・ジャンル名） */

@@ -86,3 +86,9 @@ export function toIsbn10(isbn13: string): string {
   const rest = (11 - ([...body].reduce((sum, c, i) => sum + Number(c) * (10 - i), 0) % 11)) % 11;
   return body + (rest === 10 ? 'X' : rest);
 }
+
+/** 読書時間。85 → 「1 時間 25 分」 */
+export const timeText = (minutes: number): string => {
+  const hours = Math.floor(minutes / 60), rest = minutes % 60;
+  return [hours && `${hours} 時間`, (rest || !hours) && `${rest} 分`].filter(Boolean).join(' ');
+};

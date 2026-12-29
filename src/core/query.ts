@@ -59,6 +59,7 @@ export function toItem(book: Book, note: Note = {}): Item {
     design: note.design ?? series % DESIGN_COUNT,
     image: note.image ?? '',
     shelves: note.shelves ?? [],
+    minutes: note.minutes ?? 0,
     series,
     hay: haystack([title, author, yomi, authorYomi, memo, genreName(genre)].filter(Boolean).join('\n')),
     titleKey: fold(yomi ?? title),

@@ -1,5 +1,5 @@
 // 壁と床。灯りの計算は shared.ts の ROOM_GLSL にあり、床への映り込みと同じ式を使う
-import { Color, Mesh, PlaneGeometry, ShaderMaterial, type Scene, type Vector3 } from 'three';
+import { Mesh, PlaneGeometry, ShaderMaterial, type Color, type Scene, type Vector3 } from 'three';
 import type { ThemeName } from './decks/kit.ts';
 import { ROOM_GLSL, THEMES, WALL_Z, roomUniforms } from './shared.ts';
 
@@ -75,7 +75,6 @@ export function createRoom(scene: Scene) {
   floor.material.depthWrite = false;
   scene.add(wall, floor);
 
-  const target = new Color().copy(roomUniforms.uAmb.value);
   return {
     setTheme(name: ThemeName) {
       const t = THEMES[name];
@@ -85,17 +84,9 @@ export function createRoom(scene: Scene) {
       roomUniforms.uFloorFar.value.set(t.floorFar);
       roomUniforms.uLight.value = t.light;
     },
-    /** 中央ジャケットの色。部屋の灯りがゆっくり追いかける */
-    setTint(color: Color) { target.copy(color); },
+    /** 中央ジャケットの色。部屋の灯りに混ぜる */
+    setTint(color: Color) { roomUniforms.uAmb.value.copy(color); },
     /** ターンテーブルを照らす灯り。k=0..1 */
     setDeck(k: number, position: Vector3) { roomUniforms.uDeck.value.set(position.x, position.y, position.z, k); },
-    /** まだ色が動いていれば true */
-    update(dt: number): boolean {
-      const c = roomUniforms.uAmb.value;
-      const gap = Math.max(Math.abs(c.r - target.r), Math.abs(c.g - target.g), Math.abs(c.b - target.b));
-      if (gap < 0.002) return false;
-      c.lerp(target, 1 - Math.exp(-dt * 3.2));
-      return true;
-    },
   };
 }

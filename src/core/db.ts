@@ -8,13 +8,20 @@ import { planMerge, type Arrival, type Library, type Plan } from './merge.ts';
  * 複数のタブから同時に使っても記録を失わないよう、どの書き込みも
  * 「いま保存されている値を同じトランザクションの中で読み、そこへ変更を当てる」形にする。
  * 書き込むたびに rev が 1 つ増え、ほかのタブは自分の持つ rev と見比べて読み直す。
+ * 例外は、自動で集めた表紙（art）と、探しても無かった本の印（misses）。失っても集め直せる控えなので、
+ * 本人の画像（covers）とは表を分け、rev も増やさない。
  */
 
-const TABLES = ['books', 'notes', 'shelves', 'covers', 'meta'] as const;
+const TABLES = ['books', 'notes', 'shelves', 'covers', 'meta', 'art', 'misses'] as const;
 type Table = (typeof TABLES)[number];
+/** 自分の本棚の中身。消去で空にする表 */
+const OWN = TABLES.filter((table) => table !== 'meta');
 
 export interface Snapshot extends Library {
   rev: number;
+  /** 自動の表紙がある本と、探しても無かった本の id */
+  art: string[];
+  misses: string[];
 }
 
 const ask = <T>(request: IDBRequest<T>): Promise<T> => new Promise((resolve, reject) => {
@@ -44,9 +51,10 @@ export class Database {
 
   static open(name: string): Promise<Database> {
     return new Promise((resolve, reject) => {
-      const request = indexedDB.open(name, 1);
+      const request = indexedDB.open(name, 2);
       request.onupgradeneeded = () => {
-        for (const table of TABLES) request.result.createObjectStore(table, ['books', 'shelves'].includes(table) ? { keyPath: 'id' } : undefined);
+        // 版 1 の本棚には、足りない表だけを足す
+        for (const table of TABLES) if (!request.result.objectStoreNames.contains(table)) request.result.createObjectStore(table, ['books', 'shelves'].includes(table) ? { keyPath: 'id' } : undefined);
       };
       request.onsuccess = () => {
         request.result.onversionchange = () => request.result.close();
@@ -61,20 +69,28 @@ export class Database {
     this.db.close();
   }
 
+  /** 書いて、版を 1 つ進める */
+  private write<T>(tables: Table[], body: (tx: IDBTransaction) => Promise<T>): Promise<{ value: T; rev: number }> {
+    return this.commit([...tables, 'meta'], async (tx) => {
+      const value = await body(tx);
+      const meta = tx.objectStore('meta');
+      const rev = Number((await ask(meta.get('rev'))) ?? 0) + 1;
+      meta.put(rev, 'rev');
+      return { value, rev };
+    });
+  }
+
   /** body の途中で何か 1 つでも失敗したら、全部なかったことにする */
-  private async write<T>(tables: Table[], body: (tx: IDBTransaction) => Promise<T>): Promise<{ value: T; rev: number }> {
-    const tx = this.db.transaction([...tables, 'meta'], 'readwrite');
+  private async commit<T>(tables: Table[], body: (tx: IDBTransaction) => Promise<T>): Promise<T> {
+    const tx = this.db.transaction(tables, 'readwrite');
     const done = new Promise<void>((resolve, reject) => {
       tx.oncomplete = () => resolve();
       tx.onabort = () => reject(tx.error ?? new Error('aborted'));
     });
     try {
       const value = await body(tx);
-      const meta = tx.objectStore('meta');
-      const rev = Number((await ask(meta.get('rev'))) ?? 0) + 1;
-      meta.put(rev, 'rev');
       await done;
-      return { value, rev };
+      return value;
     } catch (error) {
       done.catch(() => {});
       try {
@@ -86,8 +102,8 @@ export class Database {
 
   async load(): Promise<Snapshot> {
     const tx = this.db.transaction([...TABLES], 'readonly');
-    const [library, rev] = await Promise.all([readAll(tx), ask(tx.objectStore('meta').get('rev'))]);
-    return { ...library, rev: Number(rev ?? 0) };
+    const [library, rev, art, misses] = await Promise.all([readAll(tx), ask(tx.objectStore('meta').get('rev')), ask(tx.objectStore('art').getAllKeys()), ask(tx.objectStore('misses').getAllKeys())]);
+    return { ...library, rev: Number(rev ?? 0), art: art.map(String), misses: misses.map(String) };
   }
 
   async rev(): Promise<number> {
@@ -139,8 +155,51 @@ export class Database {
     });
   }
 
-  cover(id: string): Promise<Blob | undefined> {
-    return ask<Blob | undefined>(this.db.transaction('covers', 'readonly').objectStore('covers').get(id));
+  /** 選んだ画像をまとめて表紙にする。本棚に無い本の画像は捨て、付いた本の記録を返す */
+  hang(covers: Map<string, Blob>, image: string) {
+    return this.write(['books', 'notes', 'covers'], async (tx) => {
+      const [books, notes, images] = [tx.objectStore('books'), tx.objectStore('notes'), tx.objectStore('covers')];
+      const done = await Promise.all([...covers].map(async ([id, cover]) => {
+        const [exists, note] = await Promise.all([ask(books.getKey(id)), ask<Note | undefined>(notes.get(id))]);
+        if (exists === undefined) return [];
+        const next: Note = { ...note, image };
+        notes.put(next, id);
+        images.put(cover, id);
+        return [[id, next] as const];
+      }));
+      return new Map(done.flat());
+    });
+  }
+
+  /** 書誌のページ数の空欄を埋める。埋まった本を返す */
+  pages(found: Map<string, number>) {
+    return this.write(['books'], async (tx) => {
+      const table = tx.objectStore('books');
+      const books = await Promise.all([...found.keys()].map((id) => ask<Book | undefined>(table.get(id))));
+      const filled = books.flatMap((book) => (book && !book.pages ? [{ ...book, pages: found.get(book.id)! }] : []));
+      for (const book of filled) table.put(book);
+      return filled;
+    });
+  }
+
+  /** 自動の表紙をしまう。null は、探しても無かった印。集めるあいだに消えた本なら、しまわず false */
+  keep(id: string, cover: Blob | null): Promise<boolean> {
+    return this.commit(['books', 'art', 'misses'], async (tx) => {
+      if ((await ask(tx.objectStore('books').getKey(id))) === undefined) return false;
+      if (cover) tx.objectStore('art').put(cover, id);
+      else tx.objectStore('misses').put(Date.now(), id);
+      return true;
+    });
+  }
+
+  forget(): Promise<void> {
+    return this.commit(['misses'], async (tx) => void tx.objectStore('misses').clear());
+  }
+
+  /** art なら自動の表紙、そうでなければ本人の画像 */
+  cover(id: string, art = false): Promise<Blob | undefined> {
+    const table = art ? 'art' : 'covers';
+    return ask<Blob | undefined>(this.db.transaction(table, 'readonly').objectStore(table).get(id));
   }
 
   async covers(): Promise<Map<string, Blob>> {
@@ -150,8 +209,8 @@ export class Database {
   }
 
   clear() {
-    return this.write(['books', 'notes', 'shelves', 'covers'], async (tx) => {
-      for (const table of ['books', 'notes', 'shelves', 'covers'] as const) tx.objectStore(table).clear();
+    return this.write(OWN, async (tx) => {
+      for (const table of OWN) tx.objectStore(table).clear();
     });
   }
 }

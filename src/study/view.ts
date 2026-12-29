@@ -1,5 +1,6 @@
 import { prefs, ZOOM } from '../core/prefs.ts';
 import { genreName, type Item } from '../core/types.ts';
+import { paint } from '../cover/view.ts';
 import { h, icon } from '../ui/dom.ts';
 import { arrange, visibleRows, type Arrangement, type Row } from './layout.ts';
 import { bookElement, pagesText } from './spine.ts';
@@ -75,6 +76,14 @@ export class StudyView {
     this.relayout();
     if (focused) this.reveal(focused)?.focus({ preventScroll: true });
     this.turning.clear();
+  }
+
+  /** 並びはそのままで、面陳の表紙だけを描き直す */
+  repaint(ids: ReadonlySet<string>): void {
+    for (const face of this.shelfCase.querySelectorAll<HTMLElement>('.face')) {
+      const item = ids.has(face.dataset.id!) && this.items.find(({ id }) => id === face.dataset.id);
+      if (item) void paint(face.querySelector('canvas')!, item);
+    }
   }
 
   /** 画面から外すと、流した位置は消える。外す前に覚え、戻したあとに合わせる */

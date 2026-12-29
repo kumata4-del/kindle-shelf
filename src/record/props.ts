@@ -11,7 +11,6 @@ import type { ThemeName } from './decks/kit.ts';
 import { hash } from '../core/text.ts';
 
 const HALF = CASE.S / 2;
-const smooth = (t: number) => t * t * (3 - 2 * t);
 const TAN = Math.tan((FOV * Math.PI) / 360);
 
 const HEAD = /* glsl */ `
@@ -205,8 +204,6 @@ export interface Aisle {
   /** 指した箱と、その明るさ */
   lit: number | null;
   glow: number;
-  /** まだ上にある高さ */
-  drop: number;
   names: string[];
 }
 
@@ -223,8 +220,9 @@ function createCrates() {
   group.add(boxes, mirror, ...cards.map((c) => c.mesh));
   return {
     group,
-    /** k=箱が揃っている度合い。床は深度を書かないので、下からではなく上から降ろす */
     place(k: number, aisle: Aisle) {
+      roomUniforms.uCrate.value.set(CRATE.half, CRATE.front + T, CRATE.back - T, k);
+      if (!k) return;
       const mid = Math.round(aisle.at);
       for (let slot = mid - AISLE.side; slot <= mid + AISLE.side; slot++) {
         const i = mod(slot, n), x = (slot - aisle.at) * AISLE.pitch, card = cards[i]; // 通路を進んでも、札を書き直すのは新しく現れた箱だけ
@@ -233,13 +231,9 @@ function createCrates() {
         boxes.setMatrixAt(i, o.matrix);
         dim.array[i] = card.mesh.material.uniforms.uDim.value = dimOf(slot, aisle);
         card.set(aisle.names[mod(slot, aisle.names.length)]);
-        card.mesh.position.set(x, CRATE.lip / 2 + aisle.drop, CRATE.front + T + 0.006);
+        card.mesh.position.set(x, CRATE.lip / 2, CRATE.front + T + 0.006);
       }
       boxes.instanceMatrix.needsUpdate = dim.needsUpdate = true;
-      boxes.position.y = aisle.drop;
-      mirror.position.y = -aisle.drop;
-      // 影は、着地に合わせて濃くなる
-      roomUniforms.uCrate.value.set(CRATE.half, CRATE.front + T, CRATE.back - T, k ** 6);
       roomUniforms.uAisle.value.set((mid - aisle.at) * AISLE.pitch, AISLE.side);
     },
   };
@@ -288,22 +282,19 @@ void main() {
   const group = new Group();
   group.add(mesh, beam);
   const o = new Object3D();
-  let rows = 0, lamps = 1;
+  let rows = 0;
   return {
     group,
-    setTheme(name: ThemeName) { lamps = name === 'light' ? LAMP.light : LAMP.dark * 2; }, // dark は板の刻み 0.2 とも合う間隔
     place(k: number, n: number, pan: number, spot: { x: number; y: number; k: number }) {
-      if (n !== rows) {
+      if (k && n !== rows) {
         rows = n;
         // いちばん上は、最上段を照らすためだけの 1 枚
         mesh.count = n + 1;
         for (let i = 0; i <= n; i++) { o.position.y = wallY(n - 1, n) - HALF + i * WALL.gapY; o.updateMatrix(); mesh.setMatrixAt(i, o.matrix); }
         mesh.instanceMatrix.needsUpdate = true;
       }
-      mesh.position.z = -(1 - smooth(k)) * (deep + 0.1); // 壁の中からせり出す
-      roomUniforms.uGallery.value.set(wallY(n - 1, n) - HALF, WALL.gapY, n, smooth(k));
-      // 壁を離れるときは、灯りが正面に来る位置まで流して止める
-      roomUniforms.uPan.value.set(Math.round(pan / lamps) * lamps * (1 - smooth(k)) + pan * smooth(k), WALL.gapX);
+      roomUniforms.uGallery.value.set(wallY(n - 1, n) - HALF, WALL.gapY, n, k);
+      roomUniforms.uPan.value.set(pan, WALL.gapX);
       const top = wallY(0, n) + HALF + 1.6;
       beam.visible = spot.k * k > 0;
       beam.position.set(spot.x, top, WALL.z + 0.9);
@@ -346,8 +337,6 @@ void main() {
     place(k: number) {
       const on = night && innerHeight >= 500 ? k : 0;
       mesh.visible = on > 0;
-      mesh.position.x = -(roomUniforms.uPan.value.x % LAMP.tube);
-      mesh.position.z = -(1 - smooth(on)) * 0.5; // 消えるときは壁の中へ引っ込む
       roomUniforms.uBulb.value = on;
     },
   };
@@ -428,13 +417,12 @@ void main() {
   return {
     group,
     place(k: number, turn: number) {
-      mesh.scale.y = image.scale.y = Math.max(0.001, smooth(k)); // 床から伸び上がる
-      roomUniforms.uRing.value.set(RING.z, RING.radius, turn, smooth(k));
+      roomUniforms.uRing.value.set(RING.z, RING.radius, turn, k);
     },
   };
 }
 
-/** 什器の置き方。flow〜ring はそれぞれの什器がどれだけ現れているか（0..1） */
+/** 什器の置き方。flow〜ring は、その魅せ方を描くとき 1、ほかは 0 */
 export interface Placing {
   flow: number; crate: number; wall: number; ring: number;
   pan: number; turn: number; rows: number;
@@ -450,7 +438,7 @@ export function createProps({ scene, renderer }: { scene: Scene; renderer: WebGL
   const buffer = new Vector2();
   return {
     group,
-    setTheme(name: ThemeName) { ledges.setTheme(name); bulbs.setTheme(name); }, // 配色は roomUniforms.uLight に従う
+    setTheme(name: ThemeName) { bulbs.setTheme(name); }, // 配色は roomUniforms.uLight に従う
     place({ flow, crate, wall, ring, pan, turn, rows, spot, aisle }: Placing) {
       crates.group.visible = crate > 0;
       ledges.group.visible = wall > 0;

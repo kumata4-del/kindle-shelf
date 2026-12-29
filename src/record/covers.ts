@@ -1,6 +1,7 @@
-// ジャケットに貼る表紙。外から読み込まず、このアプリの装丁か手元の画像を、その場で描く
+// ジャケットに貼る表紙。このアプリの装丁か、手元にある画像を、その場で描く。本物の表紙がまだの本は、探す順番を先にしてもらう
 import { Color, SRGBColorSpace, Texture } from 'three';
 import type { Item } from '../core/types.ts';
+import { wish } from '../cover/real.ts';
 import { needFonts } from '../cover/type.ts';
 import { paint } from '../cover/view.ts';
 import { paperOf } from './shared.ts';
@@ -38,6 +39,7 @@ export type Covers = ReturnType<typeof createCovers>;
 /** want() に渡した順（中央に近い順）に少しずつ描き、使わなくなった古いものから捨てる。aspect は 幅 ÷ 高さ */
 export function createCovers(aspect: number, onLoad: (item: Item) => void) {
   const made = new Map<string, Cover>();
+  const lists = new Map<string, { items: Item[]; seen: boolean }>(); // 区画ごとに頼まれている本
   let wanted: Item[] = [];
   let hero: Item | null = null; // プレーヤーに載せる 1 冊
   let busy = false;
@@ -49,10 +51,11 @@ export function createCovers(aspect: number, onLoad: (item: Item) => void) {
     for (let item; (item = [hero, ...wanted].find((x) => x && !made.has(lookOf(x))));) {
       const canvas = Object.assign(document.createElement('canvas'), { width: WIDTH, height: Math.round(WIDTH / aspect) });
       canvas.getContext('2d', { willReadFrequently: true });
+      const look = lookOf(item); // 描いている間に本物の表紙が届くと、item.image はその場で書き換わる
       await paint(canvas, item);
       const tex = textureOf(canvas);
       tex.needsUpdate = true;
-      made.set(lookOf(item), { item, canvas, tex, tint: tintOf(canvas) });
+      made.set(look, { item, canvas, tex, tint: tintOf(canvas) });
       onLoad(item);
       if (performance.now() - from < BUDGET) continue;
       await new Promise(requestAnimationFrame);
@@ -77,13 +80,16 @@ export function createCovers(aspect: number, onLoad: (item: Item) => void) {
       made.set(look, cover);
       return cover;
     },
-    want(items: Item[]) {
-      wanted = items;
+    /** 区画 name に並んでいる本。画面に写っている区画（seen）の本から描く */
+    want(name: string, items: Item[], seen: boolean) {
+      lists.set(name, { items, seen });
+      wanted = [...lists.values()].sort((a, b) => +b.seen - +a.seen).flatMap((list) => list.items);
       for (const { title, author } of items) void needFonts(title + author); // 書体は先に全冊分を頼み、描くのは自分の字がそろった本から
+      if (seen) wish(items.map(({ id }) => id));
       void pump();
     },
     /** 他より先に描く 1 冊を決める */
-    request(item: Item | null) { hero = item; void pump(); },
+    request(item: Item | null) { hero = item; if (item) wish([item.id]); void pump(); },
     tintOf: (item: Item): Color => made.get(lookOf(item))?.tint ?? new Color(paperOf(item)[0]),
   };
 }

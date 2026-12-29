@@ -78,6 +78,7 @@ function readNote(value: any): Note {
   if (typeof value.design === 'number') note.design = count(value.design, DESIGN_COUNT - 1);
   if (text(value.image, 100)) note.image = text(value.image, 100);
   if (Array.isArray(value.shelves)) note.shelves = names(value.shelves);
+  if (typeof value.minutes === 'number') note.minutes = count(value.minutes, 9999999);
   return note;
 }
 

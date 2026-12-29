@@ -1,63 +1,61 @@
-import { DECK_IDS, MODES, prefs, query, savePrefs, type DeckId, type ModeId } from '../core/prefs.ts';
+import { DECK_IDS, MODES, prefs, query, savePrefs, SIDES, type DeckId, type ModeId, type SideMinutes } from '../core/prefs.ts';
 import { store } from '../core/store.ts';
+import { splitLabel, timeText } from '../core/text.ts';
 import { GENRES, genreName, STATUSES, type GenreId, type Item, type Note } from '../core/types.ts';
-import { splitLabel } from '../core/text.ts';
-import { choices, h, icon, options, stars, type IconName } from '../ui/dom.ts';
+import { choices, h, icon, options, stars } from '../ui/dom.ts';
 import { attempt, toast } from '../ui/sheet.ts';
 import { refreshToggles, shelfToggles } from '../ui/shelves.ts';
-import { crates, dialMarks, type BoxKey, type Crate } from './crates.ts';
+import { createBgm, SCORES, type Bgm } from './bgm.ts';
+import { crates, type BoxKey, type Crate } from './crates.ts';
 import { DECKS } from './decks/index.ts';
 import { FlatStage } from './flat.ts';
-import { mod } from './layouts.ts';
+import { mod, type Rect } from './layouts.ts';
+import { count, pressed, Section, tap } from './section.ts';
 import { numberOf } from './shared.ts';
-import { createSound } from './sound.ts';
+import { createSound, type CueName } from './sound.ts';
 import { createStage, type Focus, type Stage, type StageEvents } from './stage.ts';
+import { clockText, createSide } from './timer.ts';
 
-const count = (n: number) => n.toLocaleString('ja-JP');
 const clamp = (n: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, n));
 /** ジャケットと盤に描かれる値 */
 const paint = (item: Item) => `${item.title}\t${item.author}\t${item.genre}\t${item.design}\t${item.image}`;
+const lookOf = (all: Item[], asked = JSON.stringify(query)) => [asked, ...all.map((item) => `${item.id}\t${paint(item)}`)].join('\n');
 const boxName = (key: BoxKey) => (key === 'all' ? 'すべてのジャンル' : genreName(key));
 const find = (list: Item[], id: string | undefined) => list.findIndex((item) => item.id === id);
 const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
-const pressed = (button: Element, on: boolean) => button.setAttribute('aria-pressed', String(on));
-const tap = (label: string, picture: IconName, onclick: () => void, kind = '') => h('button', { type: 'button', class: `tap ${kind}`, 'aria-label': label, title: label, onclick }, icon(picture));
+const byMode = <T>(sections: Section[], value: (section: Section) => T) => Object.fromEntries(sections.map((section) => [section.id, value(section)])) as Record<ModeId, T>;
 
 /** 棚の外（main.ts）に頼むこと */
 export interface Host {
-  /** 上の帯。棚はこの下から始まる */
+  /** 上の帯。はじめの区画は、この下から始まる */
   top: HTMLElement;
   open(id: string): void;
   clear(): void;
-  genre(key: BoxKey): void;
   closeTools(): void;
 }
 
-/** 3D の CD・レコード棚。絵は Stage が描き、題名・操作・ライナーノーツは HTML で重ねる */
+/** 3D の CD・レコード棚。魅せ方 4 種の区画が縦に並ぶ 1 ページと、画面いっぱいのプレーヤー。絵は Stage が描き、文字と操作は HTML で重ねる */
 export class RecordView {
   readonly el = h('div', { class: 'record-view' });
   /** ここから 3 つは、main.ts が上の帯に並べる */
   readonly back = h('button', { type: 'button', class: 'back', onclick: () => this.eject() }, icon('prev'), '棚にもどる');
   readonly decks = h('div', { class: 'decks picks', role: 'group', 'aria-label': 'プレーヤーの機種' }, ...DECK_IDS.map((id, i) => h('button', { type: 'button', 'data-deck': id, title: `${DECKS[id].note}（${i + 1}）`, onclick: () => void this.chooseDeck(id) }, icon(id), DECKS[id].label)));
-  readonly mute = tap('効果音', prefs.sound ? 'sound' : 'mute', () => {
-    savePrefs({ sound: !prefs.sound });
-    this.sound.set(prefs.sound);
-    this.showSound();
-    toast(prefs.sound ? '効果音を出します' : '効果音を消しました');
+  readonly mute = tap('音', prefs.sound ? 'sound' : 'mute', () => {
+    this.setSound(!prefs.sound);
+    toast(prefs.sound ? '音を出します' : '音をすべて消しました');
   }, 'mute');
 
   private readonly host: Host;
   private readonly stage: Stage;
   private readonly flat: boolean;
   private readonly sound = createSound(prefs.sound);
+  private bgm: Bgm | null = null;
   private all: Item[] = [];
   private boxes: Crate[] = [];
-  /** boxes のうち、いま見ている箱の中身 */
-  private view: Item[] = [];
-  private index = 0;
-  private genre: BoxKey = query.genre;
-  /** 箱を動かす向き（stage.setView） */
-  private way = 0;
+  /** クレートで見ている箱。クレートの中だけの選択で、ほかの区画の絞り込みは変えない */
+  private box: BoxKey = query.genre;
+  /** いまの並びを作ったときの、全体のジャンルの絞り込み */
+  private filter: BoxKey = query.genre;
   /** クレートで離れた箱の、そのとき見ていた本 */
   private readonly spots = new Map<BoxKey, string>();
   private mode: 'shelf' | 'deck' = 'shelf';
@@ -69,34 +67,19 @@ export class RecordView {
   private look = '';
   private live = false;
 
-  // --- 棚
-  private readonly canvas = h('canvas', { 'aria-hidden': 'true' });
-  private readonly tabs = h('div', { class: 'crates', role: 'group', 'aria-label': 'ジャンルの箱' });
-  private readonly title = h('h2', { class: 'now-title' });
-  private readonly author = h('span');
-  private readonly label = h('span');
-  private readonly prev = tap('前の本', 'prev', () => this.go(this.index - 1));
-  private readonly next = tap('次の本', 'next', () => this.go(this.index + 1));
-  private readonly play = h('button', { type: 'button', class: 'primary cta set', onclick: () => this.start(this.index) }, 'プレーヤーにのせる');
-  private readonly fav = tap('お気に入り', 'star', () => this.toggleFav(), 'fav');
-  private readonly modes = h('div', { class: 'modes picks', role: 'group', 'aria-label': '魅せ方' }, ...MODES.map(({ id, name }, i) => h('button', { type: 'button', 'data-layout': id, title: `${name}（${i + 1}）`, onclick: () => this.chooseLayout(id) }, icon(id), name)));
-  private readonly marks = h('div', { class: 'marks', 'aria-hidden': 'true' });
-  private readonly needle = h('div', { class: 'needle' });
-  private readonly scrub = h('input', {
-    type: 'range', min: 0, max: 0, step: 1, 'aria-label': '棚の位置',
-    oninput: () => this.go(Number(this.scrub.value)),
-    onpointerup: () => this.scrub.blur(), // 触ったあとの矢印キーは、目盛りではなく棚を動かす
-  });
-  private readonly dial = h('div', { class: 'dial' }, this.marks, this.needle, this.scrub);
-  private readonly pos = h('div', { class: 'pos' });
-  private readonly empty = h('div', { class: 'none-here', hidden: true }, h('p', {}, '条件に合う本がありません'), h('button', { type: 'button', onclick: () => this.host.clear() }, '条件をすべて外す'));
-  private readonly caption = h('div', { class: 'now' },
-    this.tabs,
-    h('div', { class: 'title-box' }, this.title),
-    h('p', { class: 'credit' }, this.author, this.label),
-    h('div', { class: 'now-buttons' }, this.prev, this.play, this.fav, this.next),
-    h('div', { class: 'dial-row' }, this.modes, this.dial, this.pos));
-  private readonly shelfUi = h('section', { class: 'shelf-ui', 'aria-label': 'レコード棚' }, this.empty, this.caption);
+  // --- 棚。縦に流れる 1 ページに、4 つの区画が並ぶ
+  private readonly glass = h('canvas', { class: 'glass', 'aria-hidden': 'true' });
+  private readonly sections = MODES.map(({ id, name }) => new Section(id, name, {
+    go: (at, index) => this.go(index, at),
+    start: (at, index) => this.start(index, at),
+    fav: (at) => { this.now = at; this.toggleFav(); },
+    jump: (id) => this.jump(id),
+    clear: () => this.host.clear(),
+  }));
+  private readonly page = h('div', { class: 'halls' }, ...this.sections.map(({ el }) => el));
+  private readonly crate = this.sections.find(({ id }) => id === 'crate')!;
+  /** いちばん大きく見えている区画。プレーヤーでは、盤を出した区画 */
+  private now = this.sections[0];
 
   // --- プレーヤーとライナーノーツ
   private readonly deckArea = h('div', { class: 'deck-area' });
@@ -128,39 +111,84 @@ export class RecordView {
     this.shelves,
     h('span', { class: 'memo-head' }, '読書メモ'), this.memo);
   private readonly toggle = h('button', { type: 'button', class: 'play', onclick: () => this.turn(!this.playing) });
-  private readonly discPrev = h('button', { type: 'button', onclick: () => this.go(this.index - 1) }, icon('disc-prev'), '前の盤');
-  private readonly discNext = h('button', { type: 'button', onclick: () => this.go(this.index + 1) }, icon('disc-next'), '次の盤');
-  private readonly transport = h('div', { class: 'transport', role: 'group', 'aria-label': 'プレーヤーの操作' },
-    this.discPrev, this.toggle, this.discNext, h('button', { type: 'button', class: 'eject', onclick: () => this.eject() }, icon('eject'), '取り出す'));
-  private readonly deckUi = h('section', { class: 'deck-ui', 'aria-label': 'ターンテーブル', inert: true }, this.deckArea, this.notes, this.transport);
+  private readonly discPrev = h('button', { type: 'button', onclick: () => this.go(this.now.index - 1) }, icon('disc-prev'), '前の盤');
+  private readonly discNext = h('button', { type: 'button', onclick: () => this.go(this.now.index + 1) }, icon('disc-next'), '次の盤');
+  // --- 片面の長さ・残り時間・BGM
+  private readonly side = createSide(prefs.side);
+  /** 時間を数えている本 */
+  private disc = '';
+  private beat = 0;
+  private wasDown = false;
+  private readonly sides = choices('レコード片面の長さ', SIDES.map((minutes) => ({ id: String(minutes), name: minutes ? `${minutes}分` : 'フリー' })), String(prefs.side), (minutes) => this.setSide(Number(minutes) as SideMinutes));
+  private readonly clock = h('output', { class: 'clock', 'aria-live': 'off' });
+  private readonly tune = h('button', { type: 'button', class: 'tune', 'aria-expanded': 'false', 'aria-controls': 'tuner', onclick: () => this.openTuner(!this.tuner.checkVisibility()) }, icon('note'), 'BGM');
+  private readonly tuneName = h('p', { class: 'tune-name' });
+  private readonly music = h('button', { type: 'button', class: 'toggle', onclick: () => this.setMusic(!(prefs.sound && prefs.music)) }, 'BGM を流す');
+  private readonly tuner = h('div', { class: 'tuner', id: 'tuner', role: 'group', 'aria-label': '読書 BGM', hidden: true },
+    this.tuneName, this.music, this.level('BGM の音量', 'volume'), this.level('針の音', 'crackle'));
+  private readonly endText = h('p');
+  private readonly endDone = h('button', { type: 'button', onclick: () => { this.set({ status: 'done' }, '「読了」にしました'); this.closeEnd(); } }, '読了にする');
+  private readonly end = h('div', { class: 'side-end', role: 'group', 'aria-label': '片面が終わりました', hidden: true },
+    h('b', {}, '片面が終わりました'), this.endText,
+    h('div', {}, h('button', { type: 'button', class: 'primary', onclick: () => { this.end.hidden = true; this.memo.focus(); this.memo.scrollIntoView({ block: 'center' }); } }, '一言メモを残す'), this.endDone, h('button', { type: 'button', onclick: () => this.turn(true) }, 'もう片面')),
+    tap('閉じる', 'close', () => this.closeEnd()));
+  private readonly transport = h('div', { class: 'transport' },
+    h('div', { class: 'side-row' }, this.sides, this.clock, this.tune),
+    h('div', { class: 'keys', role: 'group', 'aria-label': 'プレーヤーの操作' }, this.discPrev, this.toggle, this.discNext, h('button', { type: 'button', class: 'eject', onclick: () => this.eject() }, icon('eject'), '取り出す')),
+    this.tuner);
+  private readonly deckUi = h('section', { class: 'deck-ui', 'aria-label': 'ターンテーブル', inert: true }, this.deckArea, this.notes, this.transport, this.end);
 
   private readonly spoken = h('p', { class: 'sr', 'aria-live': 'polite' });
 
   constructor(host: Host) {
     this.host = host;
     const events: StageEvents = {
-      onIndex: (index) => this.setIndex(index),
-      onBox: (step, exact) => this.slideBox(step, exact),
-      onAisle: (at, pitch) => this.placeTabs(at, pitch),
-      onPlayRequest: (index) => this.start(index),
+      hall: (id) => {
+        const at = this.sections.find((section) => section.id === id)!;
+        return {
+          onIndex: (index) => this.setIndex(index, at),
+          onBox: (step, exact) => this.slideBox(step, exact),
+          onAisle: (from, pitch) => this.placeTabs(from, pitch),
+          onPlayRequest: (index) => this.start(index, at),
+        };
+      },
       onDeckToggle: () => this.turn(!this.playing),
-      onCue: (name) => this.sound.cue(name),
+      onCue: (name) => this.cue(name),
       onSettled: (mode) => { if (mode === 'shelf' && this.mode === 'shelf' && this.stale) this.arrange(); },
+      groove: () => this.side.groove,
     };
-    const made = createStage(this.canvas, { theme: this.light(), deck: prefs.deck, reducedMotion }, events);
+    const made = createStage(this.glass, this.page, byMode(this.sections, ({ canvas }) => canvas), { theme: this.light(), deck: prefs.deck, reducedMotion }, events);
     this.flat = !made;
-    const flat = made ? null : new FlatStage(events);
-    this.stage = made ?? flat!;
+    const player = h('div', { class: 'flat' });
+    this.stage = made ?? new FlatStage(byMode(this.sections, ({ art }) => art), player, events);
     this.el.classList.toggle('no-3d', this.flat);
-    this.modes.hidden = this.tabs.hidden = this.decks.hidden = this.flat;
-    this.el.append(h('div', { class: 'stage' }, flat?.el ?? this.canvas), this.shelfUi, this.deckUi, this.spoken);
+    this.decks.hidden = this.flat;
+    if (this.flat) {
+      for (const { canvas, art } of this.sections) canvas.replaceWith(art);
+      this.page.prepend(h('p', { class: 'hint' }, 'この端末では 3D を使えないため、平面で表示しています。'));
+    }
+    this.el.append(this.page, this.flat ? player : this.glass, this.deckUi, this.spoken);
     this.showDecks();
     this.showSound();
+    this.showClock();
 
-    this.tabs.addEventListener('wheel', ({ deltaX, deltaY }) => { if (!deltaX) this.tabs.scrollLeft += deltaY; }, { passive: true }); // 横に流せないマウスのため
+    this.page.addEventListener('scroll', () => {
+      if (!this.live) return;
+      this.stage.scrolled();
+      if (this.mode === 'shelf') this.locate();
+    }, { passive: true });
+    // 上の帯はページの外にある。その上で回したホイールも、ページを流す
+    host.top.addEventListener('wheel', ({ deltaY, deltaMode, ctrlKey }) => { if (this.live && this.mode === 'shelf' && !ctrlKey) this.page.scrollBy({ top: deltaY * (deltaMode ? 33 : 1), behavior: 'instant' }); }, { passive: true });
+    document.addEventListener('visibilitychange', () => {
+      // のせてすぐ別の画面へ移ると、針が下りる前に絵が止まる。読み始めた時間は、そこから数える
+      if (document.hidden && this.live && this.playing && !this.side.running) this.count();
+      if (!document.hidden && this.playing) this.sound.unlock(); // 電話などで止められた音を戻す
+      if (this.side.running) this.tick();
+    });
+    addEventListener('pagehide', () => { if (this.side.running) this.tick(); });
     this.notes.addEventListener('scroll', () => { if (this.slot.offsetHeight) this.measure(); }, { passive: true });
     const observer = new ResizeObserver(() => this.measure());
-    for (const part of [this.el, host.top, this.caption, this.deckArea, this.slot, this.dial]) observer.observe(part);
+    for (const part of [this.el, host.top, ...this.sections.map(({ caption }) => caption), this.deckArea, this.slot]) observer.observe(part);
     addEventListener('resize', () => { // 描く前に測る。ResizeObserver だけでは、そのコマが白紙になり、画素密度の変化も届かない
       if (!this.live) return;
       this.measure();
@@ -177,11 +205,7 @@ export class RecordView {
     addEventListener('click', ({ detail, target }) => { if (detail && !outside(target)) (target as Element).closest('button')?.blur(); }, true);
     addEventListener('change', ({ target }) => { if (byPointer && !outside(target) && target instanceof HTMLSelectElement) target.blur(); });
     // 最初の操作で音の準備を済ませ、1 枚目の盤から音が間に合うようにする
-    const ready = () => {
-      if (!this.live || !navigator.userActivation?.isActive) return;
-      this.sound.unlock();
-      for (const type of ['pointerdown', 'click', 'keydown']) removeEventListener(type, ready, true);
-    };
+    const ready = () => { if (this.live && navigator.userActivation?.isActive) this.sound.unlock(); };
     for (const type of ['pointerdown', 'click', 'keydown']) addEventListener(type, ready, true);
   }
 
@@ -189,20 +213,24 @@ export class RecordView {
   /** 絞り込みと並べ替えの済んだ本。ジャンルだけは、ここで箱に分ける。start は、棚の先頭から見せるとき */
   update(all: Item[], start = false): void {
     // ★や評価だけなら棚を作り直さない。飛んでいるジャケットや、棚へ戻る途中の盤が跳ばないように
-    const look = [JSON.stringify(query), ...all.map((item) => `${item.id}\t${paint(item)}`)].join('\n');
+    const look = lookOf(all);
     if (look === this.look) return this.refresh(all);
     this.look = look;
     this.all = all;
     if (this.mode === 'deck') {
-      const was = this.view[this.index], now = store.get(was?.id), moved = JSON.stringify(query) !== this.asked;
-      if (!now || (moved && !(all.includes(now) && (query.genre === 'all' || query.genre === now.genre)))) this.eject(); // 本棚ごと入れ替わったか、書斎で変えた条件から外れた
+      const now = store.get(this.now.view[this.now.index]?.id ?? ''), moved = JSON.stringify(query) !== this.asked;
+      const key = this.now === this.crate ? this.boxNext() : query.genre;
+      if (!now || (moved && !(all.includes(now) && (key === 'all' || key === now.genre)))) this.eject(); // 本棚ごと入れ替わったか、書斎で変えた条件から外れた
       else if (!moved) {
         // 盤をのせているあいだは並びを変えず、書名や表紙の手直しだけを映す
         this.stale = true;
         const fresh = (item: Item) => store.get(item.id) ?? item;
-        if (this.view.some((item) => paint(item) !== paint(fresh(item)))) {
+        if (this.boxes[0].items.some((item) => paint(item) !== paint(fresh(item)))) {
           this.boxes = this.boxes.map(({ key, items }) => ({ key, items: items.map(fresh) }));
-          this.post();
+          for (const section of this.sections) {
+            section.view = this.list(section);
+            this.post(section);
+          }
         }
         this.render();
         return;
@@ -214,31 +242,53 @@ export class RecordView {
   refresh(all: Item[]): void {
     this.all = all;
     this.asked = JSON.stringify(query);
-    if (this.mode === 'shelf') this.drawMarks();
+    for (const section of this.sections) {
+      if (this.mode === 'shelf') section.drawMarks();
+      section.show();
+    }
     this.record();
+  }
+  /** ids の本の表紙が替わった。棚は組み直さず、絵だけを貼り替える */
+  repaint(ids: ReadonlySet<string>): void {
+    // 盤をのせているあいだに記録を変えた本は、棚には古い値のまま残っている
+    for (const { items } of this.boxes) for (const item of items) if (ids.has(item.id)) item.image = store.get(item.id)?.image ?? item.image;
+    this.look = lookOf(this.all, this.asked); // 書斎で変えたばかりの条件は、まだこの棚に効いていない
+    this.stage.repaint(ids);
   }
   /** 絞り込みで隠れていた本でも、必ずのせる */
   playBook(id: string): void {
     this.arrange();
-    const at = find(this.view, id);
-    if (at < 0) return;
-    if (this.mode === 'shelf') this.start(at);
-    else if (at === this.index) this.turn(true);
-    else this.go(at);
+    const at = find(this.now.view, id);
+    if (this.mode === 'deck' && at >= 0) return at === this.now.index ? this.turn(true) : this.go(at);
+    if (this.mode === 'deck') this.eject();
+    const section = at >= 0 ? this.now : this.sections[0]; // クレートの、別のジャンルの箱を見ていた
+    const i = find(section.view, id);
+    if (i < 0) return;
+    this.jump(section.id, 'instant');
+    this.start(i, section);
   }
   resume(): void {
     this.live = true;
     document.body.dataset.mode = this.mode;
-    this.setLayout(prefs.mode);
+    document.body.dataset.layout = this.now.id;
     this.stage.resume();
+    this.extent = '';
     this.measure();
+    this.showTab('auto');
+    if (this.wasDown) this.count();
+    this.wasDown = false;
   }
   pause(): void {
+    if (!this.live) return; // 書斎にいるまま、もう一度タブを押した
     this.saveMemo();
+    this.wasDown = this.side.running;
+    this.hold();
     this.sound.hush();
+    this.playMusic();
     this.live = false;
     delete document.body.dataset.mode;
     delete document.body.dataset.layout;
+    delete document.body.dataset.scrolled;
     this.stage.pause();
   }
   retheme(): void {
@@ -249,154 +299,141 @@ export class RecordView {
   }
 
   // ---------- 棚
-  private item(): Item | null {
-    const item = this.view[this.index];
-    return item ? store.get(item.id) ?? item : null;
+  private item(): Item | null { return this.now.item; }
+  /** 全体のジャンルの絞り込みが変わったら、クレートもその箱へ移る。変わっていなければ、見ていた箱のまま */
+  private boxNext(): BoxKey { return query.genre === this.filter ? this.box : query.genre; }
+  private list(section: Section): Item[] {
+    const key = section === this.crate ? this.box : this.filter;
+    return this.boxes.find((box) => box.key === key)!.items;
   }
-  /** 条件に合わせて並べ直す。見ていた本が残っていれば、その本を選び続ける。start なら、どの箱も先頭から */
+  /** 条件に合わせて並べ直す。見ていた本が残っていれば、その本を選び続ける。start なら、どの棚も先頭から */
   private arrange(start = false): void {
     this.stale = false;
-    let keep: string | undefined = this.view[this.index]?.id;
-    const asked = JSON.stringify(query);
-    if (asked !== this.asked) this.index = 0;
+    const asked = JSON.stringify(query), moved = asked !== this.asked;
     this.asked = asked;
-    if (start && query.genre !== this.genre && prefs.mode === 'crate' && !this.flat) {
-      if (keep) this.spots.set(this.genre, keep);
-      keep = this.spots.get(query.genre); // 箱ごとに、見ていた場所へ戻る
-    } else if (start) {
-      this.spots.clear();
-      keep = undefined;
-      this.index = 0;
+    const keep = new Map(this.sections.map((section) => [section, start ? undefined : section.view[section.index]?.id]));
+    const box = this.boxNext();
+    if (start && box !== this.box) {
+      this.remember();
+      keep.set(this.crate, this.spots.get(box)); // 箱ごとに、見ていた場所へ戻る
+    } else if (start) this.spots.clear();
+    this.box = box;
+    this.filter = query.genre;
+    this.boxes = crates(this.all, box === 'none' || query.genre === 'none' || store.items.some(({ genre }) => genre === 'none'));
+    for (const section of this.sections) {
+      const list = this.list(section), at = find(list, keep.get(section));
+      section.fill(list, at >= 0 ? at : start || moved ? 0 : section.index);
+      this.post(section);
     }
-    this.genre = query.genre;
-    this.boxes = crates(this.all, this.genre === 'none' || store.items.some(({ genre }) => genre === 'none'));
-    const list = this.boxes.find(({ key }) => key === this.genre)!.items;
-    const at = find(list, keep);
-    this.index = clamp(at >= 0 ? at : this.index, 0, Math.max(0, list.length - 1));
-    this.post();
-    this.empty.hidden = list.length > 0;
-    this.caption.classList.toggle('none', !list.length);
-    this.scrub.max = String(Math.max(0, list.length - 1));
     this.showTabs();
-    this.drawMarks();
     this.render();
   }
-  private post(): void {
-    const now = this.boxes.findIndex(({ key }) => key === this.genre);
-    this.view = this.boxes[now].items;
-    this.stage.setView(this.boxes.map(({ key, items }, i) => ({ name: boxName(key), items, at: i === now ? this.index : Math.max(0, find(items, this.spots.get(key))) })), now, this.index, this.way);
-    this.way = 0;
+  private post(section: Section, way = 0): void {
+    const { id, view, index } = section;
+    if (section !== this.crate) return this.stage.setView(id, [{ name: boxName(this.filter), items: view, at: index }], 0, index);
+    const now = this.boxes.findIndex(({ key }) => key === this.box);
+    this.stage.setView(id, this.boxes.map(({ key, items }, i) => ({ name: boxName(key), items, at: i === now ? index : Math.max(0, find(items, this.spots.get(key))) })), now, index, way);
+  }
+  private remember(): void {
+    const id = this.crate.view[this.crate.index]?.id;
+    if (id) this.spots.set(this.box, id);
   }
   /** クレートの札。押したボタンからフォーカスが外れないよう、作り直さずに書き換える */
   private showTabs(): void {
-    while (this.tabs.children.length > this.boxes.length) this.tabs.lastChild!.remove();
-    while (this.tabs.children.length < this.boxes.length) {
-      const i = this.tabs.children.length;
-      this.tabs.append(h('button', { type: 'button', onclick: () => this.choose(this.boxes[i].key) }));
+    const { tabs } = this.crate;
+    while (tabs.children.length > this.boxes.length) tabs.lastChild!.remove();
+    while (tabs.children.length < this.boxes.length) {
+      const i = tabs.children.length;
+      tabs.append(h('button', { type: 'button', onclick: () => this.choose(this.boxes[i].key) }));
     }
     this.boxes.forEach(({ key, items }, i) => {
-      const tab = this.tabs.children[i] as HTMLButtonElement;
+      const tab = tabs.children[i] as HTMLButtonElement;
       tab.textContent = key === 'all' ? 'すべて' : genreName(key).replaceAll('・', '・\u200b'); // 見えない空白は、横持ちの札の折り返し位置
       tab.title = `${count(items.length)} 冊`;
-      tab.disabled = !items.length && key !== this.genre;
-      pressed(tab, key === this.genre);
+      tab.disabled = !items.length && key !== this.box;
+      pressed(tab, key === this.box);
     });
     this.placeTabs();
     this.showTab();
   }
   /** 選んでいる札を、横に流れる列の中央へ */
   private showTab(behavior: ScrollBehavior = reducedMotion ? 'auto' : 'smooth'): void {
-    const tab = this.tabs.querySelector<HTMLElement>('[aria-pressed="true"]');
-    if (tab) this.tabs.scrollTo({ left: tab.offsetLeft - (this.tabs.clientWidth - tab.offsetWidth) / 2, behavior });
+    const { tabs } = this.crate, tab = tabs.querySelector<HTMLElement>('[aria-pressed="true"]');
+    if (tab) tabs.scrollTo({ left: tab.offsetLeft - (tabs.clientWidth - tab.offsetWidth) / 2, behavior });
   }
   private spread = { at: 0, pitch: 0 };
   /** 横持ちのスマホでは、札を木箱の真下に置き、箱と一緒に動かす。at=正面の箱（小数可）、pitch=箱の間隔 (px) */
   private placeTabs(at = this.spread.at, pitch = this.spread.pitch): void {
-    if (pitch !== this.spread.pitch) this.tabs.style.setProperty('--pitch', `${pitch.toFixed(1)}px`);
+    if (pitch !== this.spread.pitch) this.crate.tabs.style.setProperty('--pitch', `${pitch.toFixed(1)}px`);
     this.spread = { at, pitch };
-    const tabs = this.tabs.children as HTMLCollectionOf<HTMLElement>, n = tabs.length;
+    const tabs = this.crate.tabs.children as HTMLCollectionOf<HTMLElement>, n = tabs.length;
     for (let i = 0; i < n; i++) tabs[i].style.setProperty('--x', `${((mod(i - at + n / 2, n) - n / 2) * pitch).toFixed(1)}px`);
   }
   private choose(key: BoxKey, way = 0): void {
-    if (key === this.genre) return;
+    if (key === this.box) return;
     if (this.stale) this.arrange(); // レコードが戻る途中。別の箱へ移した本ではなく、この箱に残る本を覚える
-    this.way = way;
-    this.host.genre(key);
+    this.remember();
+    this.box = key;
+    this.now = this.crate;
+    const list = this.list(this.crate);
+    this.crate.fill(list, Math.max(0, find(list, this.spots.get(key)))); // 箱ごとに、見ていた場所へ戻る
+    this.post(this.crate, way);
+    this.showTabs();
+    this.render();
   }
   /** クレートで step 個となりの箱へ。1 冊も無い箱は飛ばす。exact=その箱そのものを押した */
   private slideBox(step: number, exact = false): void {
     if (this.mode !== 'shelf') return;
     const at = (key: BoxKey) => this.boxes.findIndex((box) => box.key === key);
-    const { key } = this.boxes[mod(at(this.genre) + step, this.boxes.length)]; // 押した箱。未分類の箱が増減すると番号がずれる
+    const { key } = this.boxes[mod(at(this.box) + step, this.boxes.length)]; // 押した箱。未分類の箱が増減すると番号がずれる
     if (this.stale) this.arrange(); // レコードが戻る途中。ジャンルの変更を、箱の中身に先に反映する
-    const now = at(this.genre), n = this.boxes.length;
+    const now = at(this.box), n = this.boxes.length;
     let i = exact ? at(key) : mod(now + step, n);
     if (i < 0) return;
     if (exact && !this.boxes[i].items.length) return toast(`「${boxName(this.boxes[i].key)}」に、今の条件に合う本はありません`);
     while (!this.boxes[i].items.length && i !== now) i = mod(i + Math.sign(step), n);
     this.choose(this.boxes[i].key, Math.sign(step));
   }
-  private drawMarks(): void {
-    const width = this.marks.clientWidth;
-    if (!width) return;
-    const last = Math.max(1, this.view.length - 1);
-    // 目盛りが詰まる所では、冊数の多い区分の文字を優先して残す
-    const marks = dialMarks(this.view.map((item) => store.get(item.id) ?? item), query.sort)
-      .map(([at, text], i, all) => ({ at, text, size: (all[i + 1]?.[0] ?? this.view.length) - at }));
-    const placed: [number, number][] = [];
-    this.marks.replaceChildren(...marks.sort((a, b) => b.size - a.size).flatMap(({ at, text }) => {
-      const w = text.length * (/[ -~]/.test(text) ? 6.5 : 12) + 8;
-      let x = (at / last) * width;
-      const end = x + w > width + 8;
-      if (end) x -= w;
-      if (!placed.every(([lo, hi]) => x + w <= lo || x >= hi)) return [];
-      placed.push([x, x + w]);
-      return h('span', { class: end && 'end', style: `left:${(at / last) * 100}%` }, text);
-    }));
-  }
-
-  private setIndex(i: number): void {
-    if (i === this.index || !this.view[i]) return;
-    this.index = i;
+  private setIndex(i: number, at = this.now): void {
+    if (i === at.index || !at.view[i]) return;
+    at.index = i;
+    if (this.mode === 'shelf') this.now = at;
     this.render();
   }
-  private go(i: number): void {
-    if (!this.view.length) return;
-    i = clamp(i, 0, this.view.length - 1);
+  private go(i: number, at = this.now): void {
+    if (!at.view.length) return;
+    i = clamp(i, 0, at.view.length - 1);
     if (this.stale && this.mode === 'shelf') { // レコードが戻る途中。記録の変更を並びに反映すると番号がずれるので、先に並べ直して本で探す
-      const { id } = this.view[i];
+      const { id } = at.view[i];
       this.arrange();
-      const at = find(this.view, id);
-      i = at < 0 ? this.index : at; // 端では、いま外れた 1 冊を指していることがある
+      const found = find(at.view, id);
+      i = found < 0 ? at.index : found; // 端では、いま外れた 1 冊を指していることがある
     }
-    if (i === this.index) return;
+    if (i === at.index) return;
     if (this.mode === 'deck') {
       this.sound.unlock();
+      this.hold();
+      this.fresh(at.view[i].id);
       this.playing = true;
       this.stage.change(i);
-    } else this.stage.goTo(i);
-    this.setIndex(i);
+    } else this.stage.goTo(at.id, i);
+    this.setIndex(i, at);
   }
 
   // ---------- 表示
   private render(): void {
-    const item = this.item(), n = this.view.length;
-    this.say(item ? `${item.title}、${item.author}、${count(n)}冊中${count(this.index + 1)}冊目` : '条件に合う本がありません');
+    const { now } = this, item = this.item();
+    this.say(item ? `${item.title}、${item.author}、${count(now.view.length)}冊中${count(now.index + 1)}冊目` : '条件に合う本がありません');
+    now.show();
     if (!item) return;
     const book = splitLabel(item.title);
-    for (const [title, author, label] of [[this.title, this.author, this.label], [this.heading, this.by, this.from]]) {
-      title.textContent = book.title;
-      title.classList.toggle('long', book.title.length > 40);
-      author.textContent = item.author;
-      label.textContent = book.label;
-      label.hidden = !book.label;
-    }
-    this.pos.replaceChildren(h('b', {}, count(this.index + 1)), ` / ${count(n)}`);
-    this.scrub.value = String(this.index);
-    this.scrub.setAttribute('aria-valuetext', `${count(this.index + 1)}冊目 ${item.title}`);
-    this.needle.style.setProperty('--p', String(this.index / Math.max(1, n - 1)));
-    this.prev.disabled = this.discPrev.disabled = this.index === 0;
-    this.next.disabled = this.discNext.disabled = this.index === n - 1;
+    this.heading.textContent = book.title;
+    this.heading.classList.toggle('long', book.title.length > 40);
+    this.by.textContent = item.author;
+    this.from.textContent = book.label;
+    this.from.hidden = !book.label;
+    this.discPrev.disabled = now.index === 0;
+    this.discNext.disabled = now.index === now.view.length - 1;
     this.record();
     this.showPlaying();
   }
@@ -411,10 +448,9 @@ export class RecordView {
       this.notes.scrollTop = 0;
       this.shelves.replaceChildren(h('span', {}, '棚'), shelfToggles(item.id));
     }
-    this.facts.textContent = [item.pages ? `${item.pages} ページ` : 'ページ数 未取得', item.added && `${new Date(item.added).toLocaleDateString('ja-JP', { timeZone: 'UTC' })} に追加`, item.doneOn && `${item.doneOn.replaceAll('-', '/')} に読了`].filter(Boolean).join('　');
+    this.facts.textContent = [item.pages ? `${item.pages} ページ` : 'ページ数 未取得', item.added && `${new Date(item.added).toLocaleDateString('ja-JP', { timeZone: 'UTC' })} に追加`, item.doneOn && `${item.doneOn.replaceAll('-', '/')} に読了`, item.minutes && `累計 ${timeText(item.minutes)}`].filter(Boolean).join('　');
     this.number.textContent = `品番 ${numberOf(item)}`;
     this.number.hidden = !numberOf(item);
-    pressed(this.fav, item.fav);
     pressed(this.noteFav, item.fav);
     this.status.select(item.status);
     this.rating.show(item.rating);
@@ -422,6 +458,8 @@ export class RecordView {
     this.shelves.hidden = !store.shelves.length;
     refreshToggles(this.shelves.lastElementChild as HTMLElement);
     if (!this.timer && this.memo.value !== item.memo) this.memo.value = item.memo;
+    this.endDone.hidden = item.status === 'done';
+    this.playMusic(); // ジャンルを変えると、曲も替わる
   }
   private set(patch: Note, done = ''): void {
     const item = this.item();
@@ -444,6 +482,8 @@ export class RecordView {
   private showSound(): void {
     this.mute.replaceChildren(icon(prefs.sound ? 'sound' : 'mute'));
     pressed(this.mute, prefs.sound);
+    pressed(this.music, prefs.sound && prefs.music);
+    this.tune.classList.toggle('off', !prefs.sound || !prefs.music);
   }
   private speaking = 0;
   /** めくっている途中は読み上げず、止まった本だけを伝える */
@@ -456,48 +496,169 @@ export class RecordView {
   private setMode(mode: 'shelf' | 'deck'): void {
     this.mode = mode;
     document.body.dataset.mode = mode;
-    this.shelfUi.inert = mode !== 'shelf';
+    document.body.dataset.layout = this.now.id;
+    this.page.inert = mode !== 'shelf';
     this.deckUi.inert = mode !== 'deck';
+    this.end.hidden = true;
+    this.openTuner(false);
     this.host.closeTools();
     this.measure();
   }
-  private start(i: number): void {
-    if (this.mode !== 'shelf' || !this.view[i]) return;
-    this.setIndex(i);
+  private start(i: number, at = this.now): void {
+    if (this.mode !== 'shelf' || !at.view[i]) return;
+    this.setIndex(i, at);
+    this.now = at;
     this.sound.unlock();
+    this.fresh(at.view[i].id);
     this.playing = true;
     this.setMode('deck');
-    this.stage.open(i);
-    this.showPlaying();
+    this.render();
+    this.stage.open(at.id, i);
     this.heading.focus({ preventScroll: true });
   }
   private eject(): void {
     if (this.mode !== 'deck') return;
     this.saveMemo();
     this.playing = false;
+    this.hold();
+    this.fresh('');
+    // 見えない所で、棚の区画を画面にそろえておく。盤は、必ず画面の中の棚へ戻る
+    this.jump(this.now.id, 'instant');
     this.setMode('shelf');
     this.stage.eject();
-    this.play.focus({ preventScroll: true });
+    this.now.play.focus({ preventScroll: true });
   }
   private turn(on: boolean): void {
     if (this.mode !== 'deck') return;
     this.sound.unlock();
+    if (on && this.side.done) this.side.reset();
+    this.closeEnd();
     this.playing = on;
     this.stage.setPlaying(on);
+    if (!on) this.hold(); // 針が下りる前に数え始めていることがある
     this.showPlaying();
+    this.showClock();
   }
 
-  // ---------- 魅せ方と機種
-  private setLayout(name: ModeId): void {
-    document.body.dataset.layout = this.flat ? 'flow' : name;
-    this.stage.setLayout(name, this.frames()); // クレートでは札の列が増えるので、替えたあとの枠を一緒に渡す
-    this.showTab();
-    for (const button of this.modes.children as HTMLCollectionOf<HTMLElement>) pressed(button, button.dataset.layout === name);
+  // ---------- 読書タイマーと BGM
+  /** 針の上げ下ろし。時計と曲は、針に合わせて動く */
+  private cue(name: CueName): void {
+    this.sound.cue(name);
+    if (name === 'needle') this.count();
+    if (name === 'lift') this.hold();
+    this.playMusic();
   }
-  private chooseLayout(name: ModeId): void {
-    if (this.mode !== 'shelf' || this.flat) return;
-    savePrefs({ mode: name });
-    this.setLayout(name);
+  private count(): void {
+    this.side.start();
+    this.beat ||= window.setInterval(() => this.tick(), 1000);
+    this.playMusic();
+    this.showClock();
+  }
+  /** 時計を止めて、読んだ分を記録に足す */
+  private hold(): void {
+    this.side.stop();
+    clearInterval(this.beat);
+    this.beat = 0;
+    void this.credit();
+    this.playMusic();
+    this.showClock();
+  }
+  /** 新しい盤の外周から。id は、時間を足していく本 */
+  private fresh(id: string): void {
+    this.disc = id;
+    this.side.reset();
+    this.closeEnd();
+    this.showClock();
+  }
+  /** 押したボタンごと消えるので、フォーカスを再生のボタンへ移す */
+  private closeEnd(): void {
+    if (this.end.contains(document.activeElement)) this.toggle.focus({ preventScroll: true });
+    this.end.hidden = true;
+  }
+  /** 1 分たつごとに足す。途中で画面を閉じても、そこまでの分は残る */
+  private async credit(): Promise<void> {
+    const minutes = this.side.take();
+    if (minutes && this.disc) await attempt(store.addMinutes(this.disc, minutes));
+  }
+  private tick(): void {
+    const saved = this.credit();
+    this.showClock();
+    this.stage.track();
+    if (!this.side.done) return;
+    // 内周に着いた。針を上げて、アームを台へ戻す
+    this.playing = false;
+    this.stage.setPlaying(false, true);
+    this.hold();
+    this.showPlaying();
+    void saved.then(() => {
+      if (!this.side.done) return; // 待つあいだに、盤を替えたか始め直した
+      this.endText.textContent = `${this.side.minutes} 分の読書を記録しました。この本の累計は ${timeText(store.get(this.disc)?.minutes ?? 0)}です。`;
+      if (this.tuner.contains(document.activeElement)) this.tune.focus({ preventScroll: true });
+      this.openTuner(false); // 案内のボタンに重なる
+      this.end.hidden = false;
+      this.say(`片面が終わりました。${this.endText.textContent}`);
+    });
+  }
+  private setSide(minutes: SideMinutes): void {
+    savePrefs({ side: minutes });
+    void this.credit();
+    this.side.minutes = minutes;
+    this.side.reset();
+    this.closeEnd();
+    if (this.playing) this.stage.recue(); // 針を外周へ戻し、選んだ長さで始め直す
+    this.showClock();
+  }
+  private showClock(): void {
+    this.clock.textContent = this.side.minutes ? `残り ${clockText(this.side)}` : clockText(this.side);
+    this.clock.title = this.side.minutes ? '片面の残り時間' : '読んでいる時間';
+  }
+  private setSound(on: boolean): void {
+    savePrefs({ sound: on });
+    this.sound.set(on);
+    this.showSound();
+    this.playMusic();
+  }
+  private setMusic(on: boolean): void {
+    savePrefs({ music: on });
+    if (on && !prefs.sound) return this.setSound(true);
+    this.showSound();
+    this.playMusic();
+  }
+  private level(label: string, key: 'volume' | 'crackle'): HTMLElement {
+    const input = h('input', { type: 'range', min: 0, max: 100, step: 5, value: Math.round(prefs[key] * 100), oninput: () => { savePrefs({ [key]: Number(input.value) / 100 }); this.playMusic(); } });
+    return h('label', {}, h('span', {}, label), input);
+  }
+  /** 曲を、いまの盤・針・設定に合わせる */
+  private playMusic(): void {
+    const item = this.item(), ctx = this.sound.context;
+    this.tuneName.textContent = item ? `${genreName(item.genre)}：${SCORES[item.genre].name}` : '';
+    if (!ctx || !item || !this.side.running || !prefs.sound || !prefs.music) return this.bgm?.stop();
+    this.bgm ??= createBgm(ctx, ctx.destination);
+    this.bgm.setVolume(prefs.volume);
+    this.bgm.setCrackle(prefs.crackle);
+    this.bgm.play(item.genre);
+  }
+  private openTuner(open: boolean): void {
+    this.tuner.hidden = !open;
+    this.tune.setAttribute('aria-expanded', String(open));
+  }
+
+  // ---------- 区画と機種
+  /** ページを流して、その区画を画面にそろえる */
+  private jump(id: ModeId, behavior: ScrollBehavior = reducedMotion ? 'instant' : 'smooth'): void {
+    const { el, play } = this.sections.find((section) => section.id === id)!;
+    // 離れる区画のボタンにフォーカスを残すと、次の Enter が、見えないそのボタンを押す
+    if (document.activeElement?.closest('.hall') && !el.contains(document.activeElement)) play.focus({ preventScroll: true });
+    el.scrollIntoView({ block: 'start', behavior });
+  }
+  /** 区画の上端から測った、画面の位置（区画の高さに対する割合）。画面の形が変わっても、同じ所を見続ける */
+  private at = 0;
+  private edge(section: Section): number { return section.el.offsetTop - (section === this.sections[0] ? 0 : this.bar); }
+  private locate(): void {
+    const { scrollTop, clientHeight } = this.page, middle = scrollTop + clientHeight / 2;
+    this.now = this.sections.findLast(({ el }) => el.offsetTop <= middle) ?? this.sections[0];
+    this.at = (scrollTop - this.edge(this.now)) / this.now.el.offsetHeight;
+    document.body.toggleAttribute('data-scrolled', scrollTop > 4);
   }
   private showDecks(): void {
     for (const button of this.decks.children as HTMLCollectionOf<HTMLElement>) pressed(button, button.dataset.deck === prefs.deck);
@@ -511,24 +672,31 @@ export class RecordView {
   }
 
   // ---------- 画面の枠
-  private shelfRect = { x: 0, y: 0, w: 1, h: 1 };
+  /** 棚を見ているときの、上の帯の高さ。プレーヤーでは変わるので、棚の構図まで動かないよう、棚を見ている間だけ測る */
+  private bar = 0;
+  private extent = '';
   private frames(): Focus {
-    // プレーヤーの画面では上の帯の高さが変わる。棚の構図まで動かないよう、棚を見ている間だけ測る
-    if (this.mode === 'shelf') {
-      const top = this.host.top.getBoundingClientRect().bottom;
-      this.shelfRect = { x: 0, y: top, w: this.el.clientWidth, h: Math.max(80, this.caption.getBoundingClientRect().top - top) };
-    }
+    const frame = (section: Section): Rect => {
+      const { left, top, width } = section.el.getBoundingClientRect(), inset = section === this.sections[0] ? this.bar : 0;
+      return { x: left - this.el.getBoundingClientRect().left, y: inset, w: width, h: Math.max(80, section.caption.getBoundingClientRect().top - top - inset) };
+    };
     const deck = this.deckArea.getBoundingClientRect(), slot = this.slot.getBoundingClientRect();
     return {
-      shelf: this.shelfRect,
+      halls: byMode(this.sections, frame),
       deck: { x: deck.x, y: deck.y, w: deck.width, h: deck.height },
       slot: slot.height ? { x: slot.x, y: slot.y, size: Math.min(slot.width, slot.height) } : null,
     };
   }
   private measure(): void {
     if (!this.live || !this.el.clientWidth) return;
+    if (this.mode === 'shelf') this.bar = this.host.top.getBoundingClientRect().bottom;
+    const extent = `${this.page.clientWidth}x${this.page.clientHeight}`;
+    if (extent !== this.extent) {
+      this.extent = extent;
+      this.page.scrollTop = this.edge(this.now) + this.at * this.now.el.offsetHeight;
+    }
     this.stage.setFocus(this.frames());
-    this.drawMarks();
+    for (const section of this.sections) section.drawMarks();
   }
 
   // ---------- キーボード
@@ -542,25 +710,31 @@ export class RecordView {
       return;
     }
     if (on.matches('input:not([type=range]), textarea, select')) return;
-    if (on === this.scrub && /^(Arrow|Page|Home|End)/.test(event.key) && !event.shiftKey) return;
-    if ((event.key === 'Enter' || event.key === ' ') && on.closest('a, button')) return;
-    const step = event.shiftKey ? 10 : 1, once = (run: () => void) => () => { if (!event.repeat) run(); };
-    const { x, y, page } = this.mode === 'shelf' ? this.stage.strides : { x: 1, y: 0, page: 20 };
-    const by = (n: number) => () => this.go(this.index + n);
+    const turned = event.shiftKey ? 10 : 1, once = (run: () => void) => () => { if (!event.repeat) run(); };
+    if (((this.now.scrubbing(on) && !event.shiftKey) || on.closest('.tuner input')) && /^(Arrow|Page|Home|End)/.test(event.key)) return;
+    const { page, now, mode } = this, shelf = mode === 'shelf', { top, bottom } = on.getBoundingClientRect();
+    const away = shelf && on.closest('.hall') && (bottom <= this.bar || top >= innerHeight); // ページを流して、見えなくなったボタン
+    if ((event.key === 'Enter' || event.key === ' ') && on.closest('a, button') && !away) return;
+    const by = (n: number) => () => this.go(now.index + n);
+    // 左右は本を、縦はページを動かす。クレートの Shift＋左右は、となりの箱へ
+    const beside = (way: number) => (shelf && now === this.crate && event.shiftKey ? once(() => this.slideBox(way)) : by(way * turned));
+    const roll = (top: number) => () => page.scrollBy({ top, behavior: reducedMotion || event.repeat ? 'instant' : 'smooth' });
+    const screen = (page.clientHeight - this.bar) * 0.9;
     const actions: Record<string, () => void> = {
-      ArrowLeft: x ? by(-x * step) : once(() => this.slideBox(-1)),
-      ArrowRight: x ? by(x * step) : once(() => this.slideBox(1)),
-      ...(y && { ArrowUp: by(-y * step), ArrowDown: by(y * step) }),
-      PageUp: by(-page),
-      PageDown: by(page),
-      Home: () => this.go(0),
-      End: () => this.go(this.view.length - 1),
-      Enter: once(() => this.start(this.index)),
-      ' ': once(() => this.turn(!this.playing)),
+      ArrowLeft: beside(-1),
+      ArrowRight: beside(1),
       f: once(() => this.toggleFav()),
+      ...(shelf ? {
+        ArrowUp: roll(-70), ArrowDown: roll(70), PageUp: roll(-screen), PageDown: roll(screen), Home: roll(-page.scrollHeight), End: roll(page.scrollHeight),
+        ' ': roll(event.shiftKey ? -screen : screen),
+        Enter: once(() => this.start(now.index)),
+      } : {
+        PageUp: by(-20), PageDown: by(20), Home: () => this.go(0), End: () => this.go(now.view.length - 1),
+        ' ': once(() => this.turn(!this.playing)),
+      }),
     };
-    // 数字は、棚では魅せ方、プレーヤーでは機種
-    if (this.mode === 'shelf') MODES.forEach(({ id }, i) => { actions[i + 1] = () => this.chooseLayout(id); });
+    // 数字は、棚では区画、プレーヤーでは機種
+    if (shelf) MODES.forEach(({ id }, i) => { actions[i + 1] = () => this.jump(id); });
     else DECK_IDS.forEach((id, i) => { actions[i + 1] = () => void this.chooseDeck(id); });
     const action = actions[event.key.length === 1 ? event.key.toLowerCase() : event.key];
     if (!action) return;

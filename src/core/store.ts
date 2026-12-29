@@ -1,17 +1,19 @@
 import { BRAND } from '../brand.ts';
 import { makeBackup } from './backup.ts';
-import { Database } from './db.ts';
+import { Database, type Snapshot } from './db.ts';
 import { DEMO, demoLibrary } from './demo.ts';
 import { planMerge, type Arrival, type Library, type Plan } from './merge.ts';
 import { toItem } from './query.ts';
-import { LoadError, type Book, type Item, type Note, type Shelf } from './types.ts';
+import { LoadError, WEB_COVER, type Book, type Item, type Note, type Shelf } from './types.ts';
 
 export type LibraryName = 'demo' | 'mine';
 /** ids があれば、その本の記録だけが変わった。無ければ全体が変わった */
 export interface Change {
   ids?: string[];
+  /** ids の本に、自動で集めた表紙が付いた。Item はその場で書き換えてあり、並びもほかの値も変わらない */
+  art?: true;
 }
-type Message = { library: LibraryName; rev: number; ids?: string[] } | { open: LibraryName };
+type Message = { library: LibraryName; rev: number; ids?: string[] } | { open: LibraryName } | { library: LibraryName; art: string; found: boolean } | { library: LibraryName; forgot: true };
 
 const POINTER = `${BRAND.slug}.library`;
 const FULL = 'ブラウザに保存できませんでした。空き容量を確かめてください。変更はまだ保存されていません。';
@@ -46,8 +48,12 @@ export class Store {
   private notes = new Map<string, Note>();
   private byId = new Map<string, Item>();
   private images = new Map<string, Blob>();
+  /** 自動の表紙がある本。絵そのものを持つのは、保存領域が使えないときだけ */
+  private art = new Map<string, Blob | null>();
+  /** 探しても、本物の表紙が見つからなかった本 */
+  private misses = new Set<string>();
   /** 保存領域が使えないとき、開いていないほうの本棚を取っておく場所 */
-  private readonly stash = new Map<LibraryName, Library & { images: Map<string, Blob> }>();
+  private readonly stash = new Map<LibraryName, Library & { images: Map<string, Blob>; art: Map<string, Blob | null>; misses: Set<string> }>();
   private rev = 0;
   private db: Database | null = null;
   private readonly listeners = new Set<(change: Change) => void>();
@@ -87,7 +93,7 @@ export class Store {
 
   /** 保存先を開いて読む。開けなければ、この画面の中だけで動かす */
   private async connect(library: LibraryName): Promise<boolean> {
-    if (this.volatile && !this.db) this.stash.set(this.library, { books: [...this.books.values()], notes: this.notes, shelves: this.shelves, images: this.images });
+    if (this.volatile && !this.db) this.stash.set(this.library, { books: [...this.books.values()], notes: this.notes, shelves: this.shelves, images: this.images, art: this.art, misses: this.misses });
     this.db?.close();
     this.db = null;
     this.library = library;
@@ -108,7 +114,10 @@ export class Store {
       this.volatile = true;
       const kept = this.stash.get(library);
       this.images = kept?.images ?? new Map();
-      this.take({ ...(kept ?? (library === 'demo' ? demoLibrary() : { books: [], notes: new Map<string, Note>(), shelves: [] })), rev: 0 });
+      this.art = kept?.art ?? new Map();
+      this.misses = kept?.misses ?? new Set();
+      const { books, notes, shelves }: Library = kept ?? (library === 'demo' ? demoLibrary() : { books: [], notes: new Map<string, Note>(), shelves: [] });
+      this.take({ books, notes, shelves, rev: 0 });
       return false;
     }
   }
@@ -122,17 +131,30 @@ export class Store {
     throw new LoadError(message);
   }
 
-  private take({ books, notes, shelves, rev }: { books: Book[]; notes: Map<string, Note>; shelves: Shelf[]; rev: number }): void {
+  /** 読んだ中身で、画面の本をすべて作り直す。art と misses が無ければ、いまのものを使い続ける */
+  private take({ books, notes, shelves, rev, art, misses }: Library & Pick<Snapshot, 'rev'> & Partial<Snapshot>): void {
     this.books = new Map(books.map((book) => [book.id, book]));
     this.notes = notes;
     this.shelves = shelves;
     this.rev = rev;
-    this.items = books.map((book) => toItem(book, notes.get(book.id)));
+    if (art) this.art = new Map(art.map((id) => [id, null]));
+    if (misses) this.misses = new Set(misses);
+    this.items = books.map((book) => this.itemOf(book));
     this.byId = new Map(this.items.map((item) => [item.id, item]));
   }
 
+  private itemOf(book: Book): Item {
+    const item = toItem(book, this.notes.get(book.id));
+    if (this.free(book.id) && this.art.has(book.id)) item.image = WEB_COVER;
+    return item;
+  }
+
   private async hear(message: Message): Promise<void> {
-    if ('open' in message) {
+    if ('art' in message) {
+      if (message.library === this.library && this.db) this.mark(message.art, message.found);
+    } else if ('forgot' in message) {
+      if (message.library === this.library && this.db) this.misses.clear();
+    } else if ('open' in message) {
       if (message.open !== this.library) {
         await this.connect(message.open);
         this.emit();
@@ -190,7 +212,7 @@ export class Store {
     const book = this.books.get(id);
     if (!book) return;
     this.notes.set(id, note);
-    const item = toItem(book, note);
+    const item = this.itemOf(book);
     this.items[this.items.indexOf(this.byId.get(id)!)] = item;
     this.byId.set(id, item);
   }
@@ -325,12 +347,109 @@ export class Store {
     });
   }
 
-  async cover(id: string): Promise<Blob | undefined> {
-    return this.images.get(id) ?? await this.db?.cover(id).catch(() => undefined);
+  /** art なら自動の表紙、そうでなければ本人が選んだ画像 */
+  async cover(id: string, art = false): Promise<Blob | undefined> {
+    return (art ? this.art : this.images).get(id) ?? await this.db?.cover(id, art).catch(() => undefined);
   }
 
-  async backup(): Promise<string> {
-    const covers = this.db ? await this.db.covers() : this.images;
+  // --- 自動で集める表紙（cover/real.ts が使う）。本人の記録には触れず、版も進めない
+  hasArt(id: string): boolean {
+    return this.art.has(id);
+  }
+  /** 探しても無かった本か */
+  hasMiss(id: string): boolean {
+    return this.misses.has(id);
+  }
+  /** 本人が画像か装丁を選んだ本と、架空のデモの本では、自動の表紙を使わず、探しもしない */
+  private free(id: string): boolean {
+    const note = this.notes.get(id);
+    return this.library === 'mine' && !id.startsWith(DEMO) && !note?.image && note?.design === undefined;
+  }
+  /** まだ探していない本か。外へ探しに行ってよいかは、必ずここで決める */
+  needsCover(id: string): boolean {
+    return this.books.has(id) && this.free(id) && !this.art.has(id) && !this.misses.has(id);
+  }
+  /** 自動の表紙で見せる本の数と、そのうち見つかった数・見つからなかった数 */
+  get coverCount(): { total: number; found: number; missed: number } {
+    const wanted = this.items.filter(({ id }) => this.free(id));
+    const found = wanted.filter(({ id }) => this.art.has(id)).length;
+    return { total: wanted.length, found, missed: wanted.filter(({ id }) => !this.art.has(id) && this.misses.has(id)).length };
+  }
+
+  /** 見つけた表紙をしまい、その本に掛ける。null は、探しても無かった印 */
+  keepArt(id: string, cover: Blob | null): Promise<void> {
+    return this.line(async () => {
+      if (this.library !== 'mine' || !this.books.has(id)) return; // 探しているあいだに、消したか切り替えた
+      if (this.db && !(await this.db.keep(id, cover))) return;
+      this.mark(id, Boolean(cover), this.db ? null : cover);
+      if (this.db) this.channel?.postMessage({ library: this.library, art: id, found: Boolean(cover) } satisfies Message);
+    });
+  }
+  private mark(id: string, found: boolean, cover: Blob | null = null): void {
+    if (found) this.art.set(id, cover);
+    else this.misses.add(id);
+    const item = this.byId.get(id);
+    if (found && item) item.image = this.itemOf(this.books.get(id)!).image;
+    this.emit({ ids: found && item?.image === WEB_COVER ? [id] : [], art: true });
+  }
+
+  /** 見つからなかった印を消し、もう一度探せるようにする */
+  forgetMisses(): Promise<void> {
+    return this.line(async () => {
+      await this.db?.forget();
+      this.misses.clear();
+      if (this.db) this.channel?.postMessage({ library: this.library, forgot: true } satisfies Message);
+    });
+  }
+
+  /** 書誌のページ数の空欄を埋める。本人が入れたページ数は、そのまま勝つ */
+  fillPages(found: Map<string, number>): Promise<void> {
+    return this.line(async () => {
+      if (this.library !== 'mine' || !found.size) return;
+      const put = (books: Book[]) => {
+        for (const book of books) {
+          this.books.set(book.id, book);
+          this.apply(book.id, this.notes.get(book.id) ?? {});
+        }
+      };
+      if (!this.db) {
+        const books = [...found].flatMap(([id, pages]) => (this.books.get(id)?.pages === 0 ? [{ ...this.books.get(id)!, pages }] : []));
+        put(books);
+        this.emit({ ids: books.map(({ id }) => id) });
+        return;
+      }
+      const { value, rev } = await this.db.pages(found);
+      await this.settle(rev, () => put(value), value.map(({ id }) => id));
+    });
+  }
+
+  /** 選んだ画像をまとめて表紙にする。付いた冊数を返す */
+  setCovers(covers: Map<string, Blob>): Promise<number> {
+    return this.line(async () => {
+      const image = Date.now().toString(36);
+      if (!this.db) {
+        const ids = [...covers.keys()].filter((id) => this.books.has(id));
+        for (const id of ids) {
+          this.images.set(id, covers.get(id)!);
+          this.apply(id, { ...this.notes.get(id), image });
+        }
+        this.emit({ ids });
+        return ids.length;
+      }
+      const { value, rev } = await this.db.hang(covers, image).catch(() => { throw new LoadError(FULL); });
+      await this.settle(rev, () => value.forEach((note, id) => this.apply(id, note)), [...value.keys()]);
+      return value.size;
+    });
+  }
+
+  /** 読書タイマーの分を積む。ほかのタブで積んだ分も残す */
+  addMinutes(id: string, minutes: number): Promise<void> {
+    return this.update(id, (note) => ({ ...note, minutes: (note.minutes ?? 0) + minutes }));
+  }
+
+  /** images=false は、画像が多すぎて 1 つの文字列に入らないとき */
+  async backup(images = true): Promise<string> {
+    const covers = !images ? new Map<string, Blob>() : this.db ? await this.db.covers() : this.images;
     return makeBackup({ books: [...this.books.values()], notes: this.notes, shelves: this.shelves }, covers);
   }
 }

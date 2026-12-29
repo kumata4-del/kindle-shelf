@@ -8,9 +8,9 @@ import { select, NO_FILTER, toItem } from '../src/core/query.ts';
 import { splitLabel } from '../src/core/text.ts';
 import { GENRES, type Item } from '../src/core/types.ts';
 import { crates, dialMarks } from '../src/record/crates.ts';
-import { ARM_END, createKit, HEAD, LEAD_IN, PIVOT, REACH, RUN_OUT, SPINDLE, sPipe, type ThemeName } from '../src/record/decks/kit.ts';
+import { ARM_END, createKit, HEAD, LEAD_IN, PIVOT, REACH, RUN_OUT, SPINDLE, sPipe, TIP_DROP, type ThemeName } from '../src/record/decks/kit.ts';
 import { DECKS } from '../src/record/decks/index.ts';
-import { ARM_POINTS, createDisc } from '../src/record/disc.ts';
+import { ARM_POINTS, createDisc, LABEL_R } from '../src/record/disc.ts';
 import { CASE } from '../src/record/shared.ts';
 import './canvas.ts';
 
@@ -68,6 +68,23 @@ test('アームは、軸から 215mm 離れた盤に 230mm の腕で届き、パ
   assert.ok(Math.abs(Math.hypot(PIVOT.x - SPINDLE.x, PIVOT.z - SPINDLE.z) - 215) < 0.5);
   assert.ok(Math.abs(Math.hypot(ARM_END.x - 44 * Math.sin(HEAD), ARM_END.z + 44 * Math.cos(HEAD)) - REACH) < 1e-9);
   assert.ok(sPipe().getPointAt(1).distanceTo(ARM_END) < 1e-6);
+});
+
+test('針先は、外周から内周まで、同じ高さで、行き戻りせずに溝をたどる。ラベルには乗らない', () => {
+  const kit = createKit(), tip = new Vector3(0, -TIP_DROP, REACH);
+  const at = Array.from({ length: 201 }, (_, i) => {
+    kit.yaw.rotation.y = -(LEAD_IN + ((RUN_OUT - LEAD_IN) * i) / 200);
+    kit.arm.rotation.x = 0;
+    kit.body.updateMatrixWorld(true);
+    const { x, y, z } = kit.arm.localToWorld(tip.clone());
+    return { y, r: Math.hypot(x - SPINDLE.x, z - SPINDLE.z) };
+  });
+  for (let i = 1; i < at.length; i++) {
+    const step = at[i - 1]!.r - at[i]!.r;
+    assert.ok(step > 0.25 && step < 0.45, `${i / 2}% の所で ${step}mm 進む`); // 経った時間が、そのまま針の位置で読める
+    assert.ok(Math.abs(at[i]!.y - at[0]!.y) < 1e-6);
+  }
+  assert.ok(at[0]!.r < 150 && at.at(-1)!.r > (LABEL_R * 150) / CASE.R, '盤の縁とラベルの間に収まる');
 });
 
 // 画面なしで組み立てて、演出（stage.ts）との約束を確かめる

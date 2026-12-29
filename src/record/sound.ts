@@ -89,6 +89,8 @@ export function createSound(enabled: boolean) {
   let groove: AudioBufferSourceNode | null = null;
   const api = {
     enabled,
+    /** 音を出してよくなってからの、共通の土台。BGM もここで鳴らす */
+    get context() { return ctx; },
     /** 自動再生制限のため、必ずユーザー操作の中から呼ぶ */
     unlock() {
       if (!api.enabled) return;

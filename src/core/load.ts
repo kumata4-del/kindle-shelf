@@ -5,6 +5,7 @@ import { decodeText } from './csv.ts';
 import { DAMAGED, isKindleFile, readKindle } from './kindle.ts';
 import { readListCsv, readListJson } from './list.ts';
 import { combine, type Arrival } from './merge.ts';
+import { toIsbn13 } from './text.ts';
 import { isCredential, openZip, type ZipFile } from './zip.ts';
 
 export interface LoadOptions {
@@ -16,13 +17,32 @@ export interface LoadOptions {
 const SPLIT = /\.(?:z\d\d|zip\.\d+)$/i;
 const EXCEL = /\.(?:xls[xmb]?|ods|numbers)$/i;
 
-const noKindle = () => new LoadError('このフォルダには Kindle のデータがありませんでした。Kindle.zip を解凍してできたフォルダを入れてください。');
+const noKindle = () => new LoadError('このフォルダには、Kindle のデータも、本の番号（ASIN か ISBN）が名前の表紙画像もありませんでした。Kindle.zip を解凍してできたフォルダか、表紙のフォルダを入れてください。');
 
 /** フォルダの中から、読むファイルだけを選ぶ。許可した名前のほかは開かない。ZIP のまま入っていれば、それを読む */
 const ZIPPED = /^kindle.*\.zip$/i;
 function wanted(files: File[]): File[] {
   const loose = files.filter(({ name }) => isKindleFile(name));
   return loose.length ? loose : files.filter(({ name }) => ZIPPED.test(name));
+}
+
+const PICTURE = /\.(?:jpe?g|png|webp)$/i;
+/** 番号のあとに「.01.LZZZZZZZ」のような続きが付いていてもよい */
+const NUMBERED = /^(B[A-Z0-9]{9}|97[89][\d-]{10,14}|\d[\d-]{8,11}[\dX])(?![A-Z0-9]).*\.(?:jpe?g|png|webp)$/i;
+/** 表紙の画像の名前から、本の番号を読む。番号でなければ空文字 */
+export function coverId(name: string): string {
+  const code = name.normalize('NFKC').match(NUMBERED)?.[1]!.toUpperCase().replace(/-/g, '') ?? '';
+  return /^B/.test(code) ? code : toIsbn13(code);
+}
+/** 渡されたファイルを、表紙の画像とそれ以外に分ける。中身は開かない。pictures は画像の枚数で、番号の読めないものも含み、同じ本の画像は 1 枚と数える */
+export function splitCovers(files: File[]): { covers: Map<string, File>; pictures: number; others: File[] } {
+  const pictures = files.filter(({ name }) => PICTURE.test(name));
+  const named = pictures.filter((file) => coverId(file.name) && !isCredential(file.webkitRelativePath || file.name));
+  const covers = new Map(named.map((file) => [coverId(file.name), file]));
+  const rest = files.filter(({ name }) => !PICTURE.test(name));
+  // 選んだ表紙フォルダには、.DS_Store や Thumbs.db も入っている。Kindle のデータが無くても、画像があれば断らない
+  const others = pictures.length ? [...rest.filter((file) => !file.webkitRelativePath), ...wanted(rest.filter((file) => file.webkitRelativePath))] : rest;
+  return { covers, pictures: pictures.length - named.length + covers.size, others };
 }
 
 const isZip = async (file: File) => /\.zip$/i.test(file.name)
@@ -119,18 +139,18 @@ const readEntries = (reader: FileSystemDirectoryReader) => new Promise<FileSyste
 
 async function filesIn(folder: FileSystemDirectoryEntry): Promise<File[]> {
   const reader = folder.createReader();
-  const files: File[] = [];
+  const files: Promise<File[]>[] = [];
   for (;;) {
     const entries = await readEntries(reader); // 一度に 100 件までしか返らない
-    if (!entries.length) return files;
+    if (!entries.length) return (await Promise.all(files)).flat();
     for (const entry of entries) {
-      if (entry.isDirectory) for (const file of await filesIn(entry as FileSystemDirectoryEntry)) files.push(file);
-      else if (isKindleFile(entry.name) || ZIPPED.test(entry.name)) files.push(await new Promise<File>((resolve, reject) => (entry as FileSystemFileEntry).file(resolve, reject)));
+      if (entry.isDirectory) files.push(filesIn(entry as FileSystemDirectoryEntry));
+      else if (isKindleFile(entry.name) || ZIPPED.test(entry.name) || coverId(entry.name)) files.push(new Promise((resolve, reject) => (entry as FileSystemFileEntry).file((file) => resolve([file]), reject)));
     }
   }
 }
 
-/** ドロップされたもの。フォルダは中までたどる */
+/** ドロップされたもの。フォルダは中までたどり、Kindle のデータと、番号が名前の表紙画像だけを受け取る */
 export async function filesFromDrop(data: DataTransfer): Promise<File[]> {
   // 最初の await を過ぎると items は空になるので、先に全部取り出す
   const dropped = [...data.items].filter(({ kind }) => kind === 'file').map((item) => {
@@ -141,7 +161,8 @@ export async function filesFromDrop(data: DataTransfer): Promise<File[]> {
   for (const item of dropped) {
     if (item instanceof File) files.push(item);
     else if (item) {
-      for (const file of wanted(await filesIn(item))) files.push(file);
+      const inside = await filesIn(item);
+      for (const file of [...wanted(inside), ...inside.filter(({ name }) => coverId(name))]) files.push(file);
     }
   }
   if (!files.length && dropped.some((item) => item && !(item instanceof File))) throw noKindle();

@@ -1,4 +1,4 @@
-import { coverCanvas } from '../cover/view.ts';
+import { coverCanvas, paint } from '../cover/view.ts';
 import { candidates, drawBooks, SHORT_PAGES, type Draw } from '../core/query.ts';
 import { store } from '../core/store.ts';
 import { GENRES, statusName, type GenreId, type Item, type Status } from '../core/types.ts';
@@ -85,7 +85,12 @@ export function openGacha(): void {
 
   let off = () => {};
   const listen = () => {
-    off = store.onChange(() => {
+    off = store.onChange(({ ids, art }) => {
+      if (art) {
+        // 表紙が届くたびに札を作り直すと、押しているボタンが消える
+        for (const card of table.querySelectorAll<HTMLElement>('.card')) if (ids?.includes(card.dataset.id!)) void paint(card.querySelector('canvas')!, store.get(card.dataset.id!)!);
+        return;
+      }
       refresh();
       if (shown.length) redraw();
     });

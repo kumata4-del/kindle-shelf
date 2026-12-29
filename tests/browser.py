@@ -85,7 +85,10 @@ def outside(url, cover):
     if 'ci.nii.ac.jp' in url:
         if '%E8%A6%8B%E3%81%A4%E3%81%8B%E3%82%89%E3%81%AA%E3%81%84' in url: return 'application/json', json.dumps({'@graph': [{'items': []}]}).encode()
         return 'application/json', json.dumps({'@graph': [{'items': [{'@id': 'https://ci.nii.ac.jp/ncid/BA00000000', 'title': '架空の書誌', 'dc:creator': '架空 太郎', 'dc:publisher': ['架空書房'], 'dc:date': '2020'}]}]}).encode()
-    if 'ssl-images-amazon.com' in url: return ('image/jpeg', cover) if cover else ('image/gif', PIXEL)
+    if 'ssl-images-amazon.com' in url:
+        found = cover(re.search(r'/P/([A-Z0-9]+)', url)[1]) if callable(cover) else cover
+        return ('image/jpeg', found) if found else ('image/gif', PIXEL)
+    if 'covers.openlibrary.org' in url: return 'image/gif', PIXEL
     return None
 
 
@@ -96,9 +99,10 @@ AUDIT = r"""() => {
   if (document.documentElement.scrollWidth > innerWidth + 1) problems.push(`画面が横に ${document.documentElement.scrollWidth - innerWidth}px あふれている`);
   const name = (el) => `${el.tagName.toLowerCase()}.${el.className?.baseVal ?? el.className}「${(el.textContent || el.value || '').trim().slice(0, 18)}」`;
   const scrolls = (style) => /auto|scroll|hidden|clip/.test(style.overflowX + style.overflowY);
-  // 祖先に切り取られたあとの、実際に見えている範囲
+  // 祖先に切り取られたあとの、実際に見えている範囲。3D の棚のページは、上の帯の裏へ流れていく
+  const bar = document.querySelector('.top').getBoundingClientRect().bottom;
   const seen = (box, el) => {
-    let [l, t, r, b] = [Math.max(0, box.left), Math.max(0, box.top), Math.min(innerWidth, box.right), Math.min(innerHeight, box.bottom)];
+    let [l, t, r, b] = [Math.max(0, box.left), Math.max(el.closest('.halls') ? bar : 0, box.top), Math.min(innerWidth, box.right), Math.min(innerHeight, box.bottom)];
     for (let up = el; up && up !== document.documentElement; up = up.parentElement) {
       const style = getComputedStyle(up);
       if (!scrolls(style)) continue;
@@ -121,11 +125,12 @@ AUDIT = r"""() => {
     }
   }
   const boxes = [...root.querySelectorAll('button:not(.spine, .face, .card-front, .flat-jacket, .toast button), select, input:not([type=file]), textarea')]
-    .filter((el) => el.checkVisibility()).flatMap((el) => { const part = seen(el.getBoundingClientRect(), el); return part && front(part, el) ? [{ el, ...part }] : []; });
+    .filter((el) => el.checkVisibility({ visibilityProperty: true })).flatMap((el) => { const part = seen(el.getBoundingClientRect(), el); return part && front(part, el) ? [{ el, ...part }] : []; });
   const cross = (list, what) => {
     for (let i = 0; i < list.length; i++) for (let j = i + 1; j < list.length; j++) {
       const [a, b] = [list[i], list[j]];
       if (a.el === b.el || a.el.contains(b.el) || b.el.contains(a.el)) continue;
+      if ([a, b].some(({ el }) => el.closest('.cover-chip')) && [a, b].some(({ el }) => el.closest('.study'))) continue; // 棚は、浮いた札の下を流れる
       if (Math.min(a.r, b.r) - Math.max(a.l, b.l) > 2 && Math.min(a.b, b.b) - Math.max(a.t, b.t) > 3) problems.push(`${what}: ${name(a.el)} と ${name(b.el)}`);
     }
   };
@@ -154,7 +159,8 @@ class Tab:
     """1 つの画角。例外・コンソール・外部通信・見た目の崩れを、場面をまたいで集める"""
     def __init__(self, play, base, view, args=()):
         self.view, self.base, self.problems, self.asked, self.checks = view, base, [], [], 0
-        self.cover = None
+        self.cover = None  # Amazon の画像のまね。番号を渡すと画像を返す関数か、どの本にも返す画像
+        self.cut = False   # 外部の回線だけを切る
         self.play = play
         self.browser = None
         self.start(args)
@@ -179,6 +185,7 @@ class Tab:
         url = route.request.url
         if url.startswith(('blob:', 'data:')): return route.continue_()
         self.asked.append(url)
+        if self.cut: return route.abort()
         reply = outside(url, self.cover)
         if reply: route.fulfill(content_type=reply[0], body=reply[1], headers={'access-control-allow-origin': '*'})
         else:
@@ -264,7 +271,9 @@ class Tab:
         self.page.locator('.toast', has_text=re.compile(pattern)).first.wait_for(timeout=20000)
 
 
+FLOW = '.hall[data-layout=flow] '
 SCENES = {}
+OWN = {'data', 'lookup', 'covers', 'many'}  # 自分の本棚を開くか、再検索を押す場面。ほかは外部通信 0 件
 def scene(run):
     SCENES[run.__name__] = run
     return run
@@ -394,7 +403,6 @@ def detail(tab):
     page.locator('.designs button').nth(4).click()
     page.locator('.designs [aria-pressed=true]').wait_for()
     page.locator('.fix').evaluate('(el) => el.scrollIntoView()')
-    tab.check(page.locator('#detail-query').input_value() == '雨宿り文庫 改訂版', '書名を直すと、調べる言葉も付いてくる', page.locator('#detail-query').input_value())
     tab.shot('detail-fix', 0.5)
     page.locator('dialog input[type=file]').set_input_files({'name': 'cover.png', 'mimeType': 'image/png', 'buffer': tiny_png(page)})
     page.get_by_text('画像を外す').wait_for()
@@ -450,11 +458,11 @@ def search(tab):
     box.fill('人生ベスト')
     here = number(tab)
     tab.shot('search', 0.5)
-    tab.go('record'); page.wait_for_selector('.now')
-    tab.check(int(page.locator('.now input[type=range]').get_attribute('max')) == here - 1, '3D にも同じ本だけが並ぶ')
+    tab.go('record'); page.wait_for_selector('.halls')
+    tab.check(int(page.locator(FLOW + 'input[type=range]').get_attribute('max')) == here - 1, '3D にも同じ本だけが並ぶ')
     tab.shot('search-record', 2)
     box.fill('どこにもない書名')
-    page.locator('.none-here').wait_for()
+    page.locator(FLOW + '.none-here').wait_for()
     tab.shot('search-none')
     tab.go('study')
     tab.check(page.locator('.study .empty').is_visible(), '本棚でも、無いことを伝える')
@@ -482,7 +490,7 @@ def shelves(tab):
     page.locator('.shelf-list li', has=page.get_by_label('「人生ベスト」の名前')).get_by_text('冊を見る').click()
     here = number(tab)
     tab.check(6 <= here <= 9, '棚の本だけに絞られる', str(here))
-    tab.go('record'); page.wait_for_selector('.now')
+    tab.go('record'); page.wait_for_selector('.halls')
     tab.check(number(tab) == here, '3D でも同じ棚に絞られている')
     tab.go('study')
     tab.pick('カスタム棚', '')
@@ -547,107 +555,266 @@ def gacha(tab):
     tab.check(not page.locator('dialog').is_visible(), '小窓が閉じている')
     tab.check(page.locator('.liner textarea').input_value() == 'くじで出会った本', '札からターンテーブルへ進める')
     tab.shot('gacha-turntable', 2)
-    page.locator('.transport .eject').click()
+    page.locator('.eject').click()
     tab.go('study')
 
 
+def swipe(tab, at, dx, dy):
+    """指で払う。縦に流すか、棚が受けるかは、ブラウザが touch-action を見て決める"""
+    cdp = tab.context.new_cdp_session(tab.page)
+    touch = lambda kind, *points: cdp.send('Input.dispatchTouchEvent', {'type': kind, 'touchPoints': [{'x': x, 'y': y} for x, y in points]})
+    touch('touchStart', at)
+    for step in range(1, 9): touch('touchMove', (at[0] + dx * step / 8, at[1] + dy * step / 8)); tab.rest(0.012)
+    touch('touchEnd')
+    cdp.detach()
+
+
+HALLS = [('flow', 'フロー'), ('crate', 'クレート'), ('wall', 'ウォール'), ('ring', 'リング')]
+
 @scene
 def record(tab):
+    """4 つの魅せ方が縦に並ぶ 1 ページ"""
     page = tab.page
-    # はじめて開いたときは、夜の 3D の棚のフロー
-    page.evaluate('localStorage.clear()'); tab.reload(); page.wait_for_selector('.now')
-    tab.check(page.evaluate("[document.body.dataset.view, document.body.dataset.layout, document.documentElement.dataset.theme].join()") == 'record,flow,night', '最初の画面は、夜の 3D の棚')
+    # はじめて開いたときは、夜の 3D の棚のいちばん上
+    page.evaluate('localStorage.clear()'); tab.reload(); page.wait_for_selector('.halls')
+    tab.check(page.evaluate("[document.body.dataset.view, document.documentElement.dataset.theme].join()") == 'record,night', '最初の画面は、夜の 3D の棚')
+    tab.check(page.evaluate("[...document.querySelectorAll('.hall')].map((el) => el.dataset.layout).join()") == 'flow,crate,wall,ring', '1 ページに、フロー・クレート・ウォール・リングの順で並ぶ')
     tab.go('study'); tab.reload(); page.wait_for_selector('.spine')
     tab.check(page.locator('.record-view').count() == 0, '書斎を選んでおけば、次も書斎で開く')
-    tab.go('record'); page.wait_for_selector('.now')
+    tab.go('record'); page.wait_for_selector('.halls')
     if tab.view == 'pc': print('  GPU:', page.evaluate("(() => { const gl = document.createElement('canvas').getContext('webgl2'); const info = gl?.getExtension('WEBGL_debug_renderer_info'); return info ? gl.getParameter(info.UNMASKED_RENDERER_WEBGL) : 'なし'; })()"))
-    page.evaluate("""() => { window.paint_ = { n: 0, ms: 0 }; for (const name of ['fillText', 'measureText']) { const run = CanvasRenderingContext2D.prototype[name]; CanvasRenderingContext2D.prototype[name] = function (...args) { const from = performance.now(); const out = run.apply(this, args); paint_.n++; paint_.ms += performance.now() - from; return out; }; } }""")
-    slider = page.locator('.now input[type=range]')
-    canvas = page.locator('.stage canvas')
-    for i, mode in enumerate(('フロー', 'クレート', 'ウォール', 'リング')):
-        page.locator('.modes').get_by_text(mode, exact=True).click()
-        slider.fill(str(20 + i * 9))
-        tab.shot(f'record-{i + 1}', 2)
-        box = canvas.bounding_box()
+    roll = lambda: page.evaluate("Math.round(document.querySelector('.halls').scrollTop)")
+    hall = lambda id: page.locator(f'.hall[data-layout={id}]')
+    slider = lambda id: hall(id).locator('input[type=range]')
+    width, height = VIEWS[tab.view]
+    aligned = lambda id: abs(hall(id).bounding_box()['y'] - (0 if id == 'flow' else page.locator('.top').bounding_box()['height'])) < 2
+    tab.rest(1.5)
+
+    # 絵の真ん中で縦に回しても払っても、必ずページが流れる。選んでいる本は変わらない
+    before, stuck = roll(), 0
+    end = page.evaluate("(() => { const el = document.querySelector('.halls'); return el.scrollHeight - el.clientHeight; })()")
+    at = (width * 0.5, height * 0.42)
+    page.mouse.move(*at)
+    for _ in range(60):
+        if tab.touch: swipe(tab, at, 0, -150); tab.rest(0.25)
+        else: page.mouse.wheel(0, 120); tab.rest(0.05)
+        now = roll()
+        stuck += now <= before and now < end - 1
+        before = now
+        if now >= end - 1: break
+    tab.check(before >= end - 1 and not stuck, '縦に流すと、4 つの棚を止まらずに通り抜けて、いちばん下に着く', f'{before} / {end}、止まった回数 {stuck}')
+    tab.check([slider(id).input_value() for id, _ in HALLS] == ['0'] * 4, '縦に流しても、選んでいる本は変わらない')
+    if tab.touch:
+        # 目盛りは親指の届く所にある。その上から縦に払えばページが流れ、横に払えば本を選ぶ
+        dial = slider('ring').bounding_box()
+        on = (dial['x'] + dial['width'] / 2, dial['y'] + dial['height'] / 2)
+        swipe(tab, on, 0, 150); tab.rest(0.4)
+        tab.check(roll() < before and slider('ring').input_value() == '0', '目盛りの上から縦に流しても、本は変わらない', f"{before} → {roll()}、{slider('ring').input_value()}")
+        page.evaluate("document.querySelector('.halls').scrollTo(0, 1e6)"); tab.rest(0.4)
+        swipe(tab, on, 100, 0); tab.rest(0.4)
+        tab.check(int(slider('ring').input_value()) > 60 and roll() == before, '目盛りを横に払うと、本を選べる', slider('ring').input_value())
+        slider('ring').fill('0'); tab.rest(0.4)
+
+    for i, (id, name) in enumerate(HALLS):
+        page.locator('.hall').filter(visible=True).first.wait_for()
+        page.keyboard.press(str(i + 1)); tab.rest(0.9)
+        tab.check(aligned(id), f'{name}: 数字キーで、その棚が画面にそろう', str(hall(id).bounding_box()))
+        slider(id).fill(str(20 + i * 9))
+        tab.shot(f'record-{i + 1}', 1.6)
+        box = hall(id).locator('canvas').first.bounding_box()
+        top = max(box['y'], page.locator('.top').bounding_box()['height'])
         # 何も写っていない画面は、PNG にすると極端に小さい
-        size = len(page.screenshot(clip={'x': box['x'], 'y': box['y'], 'width': box['width'] * 0.5, 'height': box['height'] * 0.5}))
-        tab.check(size > 30000, f'{mode}: 何か写っている', f'{size} バイト')
-        middle = (box['x'] + box['width'] * (0.32 if tab.view == 'wide' else 0.5), box['y'] + box['height'] * (0.5 if tab.view == 'wide' else 0.3))
-        # クレートは横に払うと隣のジャンルの箱へ、ほかは隣の本へ
-        seen = lambda: page.locator('.crates [aria-pressed=true]').text_content() if mode == 'クレート' else slider.input_value()
-        was = seen()
-        page.mouse.move(*middle); page.mouse.down()
-        for step in range(1, 7): page.mouse.move(middle[0] - step * 26, middle[1]); tab.rest(0.02)
-        page.mouse.up()
-        tab.check(seen() != was, f'{mode}: 横に払うと送られる', was)
+        size = len(page.screenshot(clip={'x': 0, 'y': top, 'width': width * 0.5, 'height': (height - top) * 0.5}))
+        tab.check(size > 30000, f'{name}: 何か写っている', f'{size} バイト')
+        # クレートは横に払うと隣のジャンルの箱へ、ほかは隣の本へ。ページは縦に動かない
+        seen = lambda: page.locator('.crates [aria-pressed=true]').text_content() if id == 'crate' else slider(id).input_value()
+        was, stay = seen(), roll()
+        middle = (width * (0.32 if tab.view == 'wide' else 0.5), top + (height - top) * 0.3)
+        if tab.touch: swipe(tab, middle, -150, 0)
+        else:
+            page.mouse.move(*middle); page.mouse.down()
+            for step in range(1, 7): page.mouse.move(middle[0] - step * 26, middle[1]); tab.rest(0.02)
+            page.mouse.up()
+        tab.check(seen() != was and roll() == stay, f'{name}: 横に払うと棚が送られ、ページは動かない', f'{was} → {seen()}、{stay} → {roll()}')
+        if not tab.touch:
+            was = seen(); page.mouse.wheel(120, 0); tab.rest(0.3)
+            tab.check(seen() != was and roll() == stay, f'{name}: 横のホイールでも送られる', f'{was} → {seen()}')
         tab.rest(0.5)
-        if mode == 'クレート': page.locator('.crates').get_by_text('すべて').click()
-    print('  字を描く・測る:', page.evaluate("[paint_.n, Math.round(paint_.ms)]"), '（回数, ms）')
+        if id == 'crate': page.locator('.crates').get_by_text('すべて').click()
+    # 4 つとも描き終えたら、描き続けない
+    page.mouse.move(2, 2); tab.rest(1.5)
+    page.evaluate("() => { window.frames_ = 0; const raf = window.requestAnimationFrame; window.requestAnimationFrame = (f) => { frames_++; return raf(f); }; }")
+    tab.rest(0.6)
+    tab.check(page.evaluate('frames_') <= 3, '止まった棚は描き続けない', str(page.evaluate('frames_')))
     if tab.view == 'pc':
         for theme in ('wood', 'nordic'):
             tab.pick('書斎のテーマ', theme)
-            for i, mode in ((1, 'フロー'), (4, 'リング')):
-                page.locator('.modes').get_by_text(mode, exact=True).click()
-                tab.shot(f'record-{theme}-{i}', 1.4)
+            for i in (1, 2, 3, 4):
+                page.keyboard.press(str(i)); tab.shot(f'record-{theme}-{i}', 1)
         tab.pick('書斎のテーマ', 'night')
     page.evaluate('document.activeElement.blur()')
-    # 数字キーで魅せ方を替え、クレートの札でジャンルの箱へ移る
-    page.keyboard.press('2')
-    tab.check(page.evaluate('document.body.dataset.layout') == 'crate', '数字キーで魅せ方が替わる')
-    slider.fill('30')
-    whole = page.locator('.pos').text_content()
+
+    # 縦のキーはページを、左右のキーは本を動かす。クレートの札は、クレートの中だけの選択
+    page.keyboard.press('1'); tab.rest(0.9)
+    page.keyboard.press('PageDown'); tab.rest(0.7)
+    tab.check(roll() > height * 0.4, 'PageDown でページが流れる', str(roll()))
+    hall('flow').locator('.modes').get_by_text('クレート', exact=True).evaluate('(el) => el.click()'); tab.rest(1)
+    tab.check(aligned('crate'), '下の並びの名前を押すと、その棚へ流れる')
+    crate = '.hall[data-layout=crate] '
+    slider('crate').fill('30')
+    whole, others = page.locator(crate + '.pos').text_content(), slider('flow').get_attribute('max')
     page.locator('.crates').get_by_text('ミステリー').click()
-    tab.check(number(tab) == 11 and page.locator('.pos').text_content().endswith('/ 11'), '札を押すと、その箱の本だけになる', f'{number(tab)} {whole}')
-    page.keyboard.press('ArrowLeft')
-    tab.check(page.locator('.crates [aria-pressed=true]').text_content().replace('\u200b', '') == '小説・文学', '左右のキーで隣の箱へ移る')
-    tab.shot('record-crate', 1.4)
+    tab.check(page.locator(crate + '.pos').text_content().endswith('/ 11'), '札を押すと、その箱の本だけになる', page.locator(crate + '.pos').text_content())
+    tab.check(slider('flow').get_attribute('max') == others and number(tab) == 112, 'クレートの箱を替えても、ほかの棚はそのまま')
+    page.keyboard.press('Shift+ArrowLeft')
+    tab.check(page.locator('.crates [aria-pressed=true]').text_content().replace('\u200b', '') == '小説・文学', 'Shift＋左右のキーで隣の箱へ移る')
+    tab.shot('record-crate', 1)
     page.locator('.crates').get_by_text('すべて').click()
-    tab.check(page.locator('.pos').text_content() == whole, '元の箱に戻ると、見ていた場所のまま', whole)
-    page.keyboard.press('1')
-    tab.rest(1.6)
+    tab.check(page.locator(crate + '.pos').text_content() == whole, '元の箱に戻ると、見ていた場所のまま', whole)
+    page.keyboard.press('1'); tab.rest(1)
+
     # 並べ替えると先頭から。★だけなら、見ている本も棚もそのまま
     page.locator('.open-tools').click(); tab.shot('record-tools', 0.4)
     gap = page.evaluate("document.querySelector('.tools').getBoundingClientRect().top - document.querySelector('.top').getBoundingClientRect().bottom")
     tab.check(0 <= gap < 4, '3D でも、絞り込みは上の帯のすぐ下に開く', f'{gap}px')
     page.locator('.tools').get_by_label('並べ替え', exact=True).select_option('author')
-    tab.check(slider.input_value() == '0', '並べ替えると、棚の先頭から見せる', slider.input_value())
+    tab.check(slider('flow').input_value() == '0', '並べ替えると、棚の先頭から見せる', slider('flow').input_value())
     page.locator('.tools').get_by_label('並べ替え', exact=True).select_option('added')
     page.locator('.search input').click()
     tab.check(not page.locator('.tools').is_visible(), '小窓の外を押すと、絞り込みが閉じる')
     page.locator('.open-tools').click(); page.keyboard.press('Escape')
     tab.check(not page.locator('.tools').is_visible(), 'Esc で絞り込みが閉じる')
-    slider.fill('30'); page.evaluate('document.activeElement.blur()')
+    slider('flow').fill('30'); page.evaluate('document.activeElement.blur()')
     for told in ('お気に入りに入れました', 'お気に入りから外しました'):
         page.keyboard.press('f'); tab.toast(told)
-    tab.check(slider.input_value() == '30', '★を押しても、見ている本のまま', slider.input_value())
+    tab.check(slider('flow').input_value() == '30', '★を押しても、見ている本のまま', slider('flow').input_value())
     page.keyboard.press('Tab'); page.evaluate('document.activeElement.blur()'); page.keyboard.press('/')
     tab.check(page.evaluate("document.activeElement.type") == 'search', '/ で検索の欄へ移る')
     page.keyboard.press('Escape')
-    was = int(slider.input_value())
+    page.keyboard.press('1'); tab.rest(0.9)  # Tab で、ページが次の棚まで流れている
+    was = int(slider('flow').input_value())
     page.keyboard.press('ArrowRight')
-    tab.check(int(slider.input_value()) == was + 1, '矢印キーで送られる')
-    title = page.locator('.now-title').text_content()
-    page.keyboard.press('Enter')
+    tab.check(int(slider('flow').input_value()) == was + 1, '矢印キーで送られる')
+
+    # どの棚からでも盤をのせられて、同じ棚へ戻る
+    for i, (id, name) in enumerate(HALLS):
+        page.keyboard.press(str(i + 1)); tab.rest(0.8)
+        title = page.locator(f'.hall[data-layout={id}] .now-title').text_content()
+        page.keyboard.press('Enter')
+        page.locator('.liner').wait_for()
+        tab.check(page.locator('.liner h2').text_content() == title, f'{name}: 選んだ本が載る')
+        tab.rest(0.4)
+        page.keyboard.press('Escape'); page.locator(f'.hall[data-layout={id}] .set').wait_for()
+        tab.check(aligned(id), f'{name}: 取り出すと、同じ棚へ戻る')
+    # 前の棚のボタンにフォーカスが残っていても、Enter は、いま見ている棚の本をのせる
+    page.keyboard.press('1'); tab.rest(0.9); hall('flow').locator('.set').focus()
+    page.evaluate("document.querySelector('.halls').scrollTop = document.querySelectorAll('.hall')[3].offsetTop"); tab.rest(0.4)
+    page.keyboard.press('Enter'); page.locator('.liner').wait_for(); tab.rest(0.4)
+    page.keyboard.press('Escape'); hall('ring').locator('.set').wait_for()
+    tab.check(aligned('ring'), '見えなくなったボタンは、Enter で押されない')
+    # 半分だけ見えている棚から出した盤も、画面にそろった棚へ戻る
+    page.evaluate("document.querySelector('.halls').scrollTop = document.querySelectorAll('.hall')[2].offsetTop - innerHeight * .62"); tab.rest(0.4)
+    hall('wall').locator('canvas').click(position={'x': width * 0.5, 'y': 60}); page.locator('.liner').wait_for(); tab.rest(1)
+    page.keyboard.press('Escape'); hall('wall').locator('.set').wait_for()
+    tab.check(aligned('wall'), '半分だけ見えていた棚は、戻ったときに画面にそろう')
+    tab.shot('record-back', 2.6)
+    tab.go('study')
+
+
+@scene
+def player(tab):
+    """プレーヤー: 5 機種、読書タイマー、BGM"""
+    page = tab.page
+    page.evaluate('localStorage.clear()')
+    # 時計だけを進められるようにし、鳴っている音の大きさを量る
+    page.context.add_init_script("""
+      { const now = Date.now; let skew = 0; Date.now = () => now() + skew; window.skip_ = (minutes) => { skew += minutes * 60000; };
+        const connect = AudioNode.prototype.connect; const ears = new WeakMap();
+        AudioNode.prototype.connect = function (to, ...rest) {
+          if (to instanceof AudioDestinationNode && to.context instanceof AudioContext) {
+            if (!ears.has(to.context)) ears.set(to.context, new AnalyserNode(to.context, { fftSize: 32768 }));
+            const ear = window.ear_ = ears.get(to.context); connect.call(this, ear);
+          }
+          return connect.call(this, to, ...rest);
+        };
+        window.loud_ = () => { if (!window.ear_) return 0; const wave = new Float32Array(ear_.fftSize); ear_.getFloatTimeDomainData(wave); return Math.sqrt(wave.reduce((sum, v) => sum + v * v, 0) / wave.length); }; }
+    """)
+    page.reload(); page.wait_for_selector('.halls'); tab.rest(1)
+    flow = page.locator(FLOW + 'input[type=range]')
+    flow.fill('30')
+    title = page.locator(FLOW + '.now-title').text_content()
+    page.locator(FLOW + '.set').click()
     page.locator('.liner').wait_for()
     tab.shot('turntable-start', 0.9)
     tab.shot('turntable', 3)
     tab.check(page.locator('.liner h2').text_content() == title, '選んだ本が載る')
     page.locator('.liner textarea').fill('針を落として読んだ')
-    page.locator('.transport').get_by_text('次の盤').click()
+    page.locator('.keys').get_by_text('次の盤').click()
     tab.check(page.locator('.liner h2').text_content() != title, '次の本に載せ替える')
-    page.locator('.transport').get_by_text('前の盤').click()
+    page.locator('.keys').get_by_text('前の盤').click()
     tab.until(page, "document.querySelector('.liner textarea').value === '針を落として読んだ'")
-    tab.rest(2.4)
-    page.locator('.transport').get_by_text('一時停止').click()
-    tab.rest(1.6)
+
+    # 25 分の片面。針が下りてから時計が動き、時間のとおりに内周へ進む
+    clock = lambda: page.locator('.clock').text_content()
+    tab.until(page, "/残り 24:5/.test(document.querySelector('.clock').textContent)")
+    minutes = lambda: page.evaluate("""() => new Promise((done) => { const open = indexedDB.open('kindle-shelf-demo'); open.onsuccess = () => { const all = open.result.transaction('notes').objectStore('notes').getAll(); all.onsuccess = () => { open.result.close(); done(all.result.reduce((sum, row) => sum + ((row.note ?? row).minutes ?? 0), 0)); }; }; })""")
+    tab.check(minutes() == 0, '1 分たつまでは、読書時間を足さない', str(minutes()))
+    page.evaluate('skip_(12.5)'); tab.shot('side-half', 1.6)
+    tab.check(re.match(r'残り 12:[0-2]', clock()) and minutes() == 12, '半分の所で、12 分が記録に足されている', f'{clock()} {minutes()}')
+    tab.until(page, 'loud_() > 0.002')
+    print('  BGM の大きさ:', round(page.evaluate('loud_()'), 4))
+    page.locator('.tune').click(); tab.shot('tuner', 0.3, tab.view == 'pc')
+    volume = page.locator('.tuner').get_by_label('BGM の音量')
+    volume.focus(); page.keyboard.press('ArrowRight')
+    tab.check(volume.input_value() == '65' and page.locator('.liner h2').text_content() == title, '音量のつまみの矢印キーで、盤は替わらない', volume.input_value())
+    page.locator('.tuner').get_by_text('BGM を流す').click(); tab.rest(3)
+    tab.check(page.evaluate('loud_()') < 0.0005, 'BGM を切ると、無音のタイマーになる', str(page.evaluate('loud_()')))
+    tab.check(re.match(r'残り 12:', clock()), 'BGM を切っても、時計は動いている', clock())
+    page.locator('.tuner').get_by_text('BGM を流す').click(); page.locator('.tune').click()
+    page.keyboard.press('Space'); tab.rest(1.2)
+    held = clock(); page.evaluate('skip_(30)'); tab.rest(1.3)
+    tab.check(clock() == held and minutes() == 12, '一時停止のあいだは、時計も記録も進まない', f'{held} → {clock()}')
     page.evaluate("() => { window.frames_ = 0; const raf = window.requestAnimationFrame; window.requestAnimationFrame = (f) => { frames_++; return raf(f); }; }")
-    tab.rest(0.6)
+    for _ in range(14):  # 盤は、ラベルが正面を向くまで、最長 6 秒かけて止まる
+        page.evaluate('frames_ = 0'); tab.rest(0.5)
+        if page.evaluate('frames_') <= 3: break
     tab.check(page.evaluate('frames_') <= 3, '止めたら描き続けない', str(page.evaluate('frames_')))
+    page.keyboard.press('Space'); tab.rest(1.5)
+    page.evaluate('skip_(12)'); tab.shot('side-late', 1.3)
+    page.locator('.tune').click()  # 開いたままでも、案内に重ならない
+    page.evaluate('skip_(1)')
+    page.locator('.side-end').wait_for()
+    tab.check(minutes() == 25 and '累計は 25 分です' in page.locator('.side-end').text_content(), '内周に着くと、25 分が記録に残る', f"{minutes()} {page.locator('.side-end').text_content()}")
+    tab.check('再生' in page.locator('.play').text_content(), '針が上がって、ひとりでに止まる')
+    tab.check(not page.locator('.tuner').is_visible(), 'BGM の小窓は、案内に場所を譲る')
+    tab.shot('side-end', 1.4, tab.view != 'phone')
+    tab.rest(1.5)
+    tab.check(page.evaluate('loud_()') < 0.0005, '止まったあとは静か', str(page.evaluate('loud_()')))
+    page.locator('.side-end').get_by_text('一言メモを残す').click()
+    tab.check(page.evaluate("document.activeElement.matches('.liner textarea')") and not page.locator('.side-end').is_visible(), '「一言メモを残す」で、メモの欄へ移る')
+    page.keyboard.press('End'); page.keyboard.type('。25 分'); page.evaluate('document.activeElement.blur()')
+    # 書斎のタブを 2 回押して戻っても、時計は続きから動く
+    page.keyboard.press('Space'); tab.until(page, "/残り 24:5/.test(document.querySelector('.clock').textContent)")
+    tab.go('study'); page.locator('.views [data-view=study]').click(); tab.go('record'); held = clock(); tab.rest(2.2)
+    tab.check(clock() != held, '書斎へ寄り道しても、時計が止まったままにならない', f'{held} → {clock()}')
+    page.keyboard.press('Space'); tab.rest(0.3)
+    # 45 分に替えると、外周から始め直す。途中で取り出しても、読んだ分は残る
+    page.locator('.side-row').get_by_text('45分').click(); page.keyboard.press('Space')
+    tab.until(page, "/残り 44:5/.test(document.querySelector('.clock').textContent)")
+    page.evaluate('skip_(3.2)'); tab.rest(1.3)
+    page.keyboard.press('Escape'); page.locator('.halls').wait_for(); tab.rest(0.5)
+    tab.check(minutes() == 28, '途中で取り出しても、読んだ 3 分が足される', str(minutes()))
+    tab.reload(); page.wait_for_selector('.halls'); tab.rest(0.5)
+    tab.check(minutes() == 28, '開き直しても、読書時間が残る', str(minutes()))
+    page.locator(FLOW + 'input[type=range]').fill('30'); page.locator(FLOW + '.set').click(); page.locator('.liner').wait_for(); tab.rest(3.2)
+    tab.check('28 分' in page.locator('.liner').text_content(), 'ノートにも累計が出る', page.locator('.liner .facts').first.text_content())
+
     if tab.view == 'pc':
         page.locator('.top .light').click(); tab.shot('turntable-light', 0.8)
         page.locator('.top .light').click(); tab.rest(0.4)
     # 5 機種。押しても数字キーでも替わる
     tab.check(page.locator('.decks button').count() == 5, 'プレーヤーは 5 機種')
+    page.evaluate('skip_(22)')
     for i, kind in enumerate(('silver', 'halo', 'astral', 'skeleton', 'walnut')):
         if i % 2: page.keyboard.press(str((i + 1) % 5 + 1))
         else: page.locator(f'.decks [data-deck={kind}]').click()
@@ -655,10 +822,12 @@ def record(tab):
         tab.shot(f'deck-{kind}', 1.1)
     page.locator('.liner').get_by_text('詳細を開く').click()
     page.locator('dialog .detail-grid').wait_for()
+    read = page.locator('dialog .read-time')
+    tab.check(read.is_visible() and re.search(r'累計読書時間 (28|5\d) 分', read.text_content()), '詳細にも、累計の読書時間が出る', read.text_content())
     tab.close()
     page.keyboard.press('Escape')
-    page.locator('.now').wait_for()
-    page.locator('.modes').get_by_text('フロー', exact=True).click()
+    page.locator(FLOW + '.set').wait_for()
+    tab.start()
     tab.go('study')
 
 
@@ -715,8 +884,8 @@ def data(tab):
     tab.check(page.evaluate('window.sawProgress') and not page.locator('.progress').is_visible(), '小窓から入れたときの進み具合は、小窓の上に出て、終わると消える')
     tab.check(before == after and len(covers) == 1 and sizes() == covers, '2 回目の取り込みで、記録は 1 つも変わらない', f'{before} → {after}')
     # 長さが後書きの ZIP は、読み方を本人に選んでもらう
-    tab.go('record'); page.locator('.now input[type=range]').fill('20')
-    seen = page.locator('.now-title').text_content()
+    tab.go('record'); page.locator(FLOW + 'input[type=range]').fill('20')
+    seen = page.locator(FLOW + '.now-title').text_content()
     late, secret = kindle_zip(range(60), stream=True)
     page.evaluate('cuts.length = 0')
     tab.drop([('Kindle.zip', late)])
@@ -725,7 +894,7 @@ def data(tab):
     tab.shot('tail', 0.3)
     page.get_by_text('末尾を確かめて読む').click()
     tab.toast('新着 5 冊を追加、既存 55 冊')
-    tab.check(page.locator('.pos').text_content().endswith('/ 60') and page.locator('.now-title').text_content() == seen, '取り込みで本が増えても、3D で見ていた本のまま', seen)
+    tab.check(page.locator(FLOW + '.pos').text_content().endswith('/ 60') and page.locator(FLOW + '.now-title').text_content() == seen, '取り込みで本が増えても、3D で見ていた本のまま', seen)
     tab.go('study')
     tab.check(not [cut for cut in page.evaluate('cuts') if cut[0] < secret[1] and cut[1] > secret[0]], '後書きの ZIP を読んでも、認証情報へ触れない')
     # 切れた ZIP、名前の長さ（53）を書き換えた ZIP、関係のないファイル
@@ -843,15 +1012,15 @@ def care(tab):
     # 3D と行き来しても、見ていた段のまま
     page.evaluate("document.querySelector('.study').scrollTop = 900"); tab.rest(0.2)
     place = page.evaluate("document.querySelector('.study').scrollTop")
-    tab.go('record'); page.wait_for_selector('.now'); tab.go('study')
+    tab.go('record'); page.wait_for_selector('.halls'); tab.go('study')
     tab.check(place > 300 and abs(page.evaluate("document.querySelector('.study').scrollTop") - place) < 2, '3D から戻っても、見ていた段のまま', str(place))
     # 絞り込みから外れた本の、次の本へ進む。メモは欄を出なくても残る
     tab.pick('読書ステータス', 'unread')
     tab.go('record')
-    page.locator('.now input[type=range]').fill('21')
-    follower = page.locator('.now-title').text_content()
-    page.locator('.now input[type=range]').fill('20')
-    page.locator('.now .set').click()
+    page.locator(FLOW + 'input[type=range]').fill('21')
+    follower = page.locator(FLOW + '.now-title').text_content()
+    page.locator(FLOW + 'input[type=range]').fill('20')
+    page.locator(FLOW + '.set').click()
     page.locator('.liner textarea').fill('欄に入ったまま')
     tab.rest(0.9)
     tab.check(any(note.get('memo') == '欄に入ったまま' for note in tab.store(['kindle-shelf-demo', 'notes'])), 'ターンテーブルのメモは、欄に入ったままでも残る')
@@ -867,17 +1036,17 @@ def care(tab):
     tab.go('study'); tab.pick('並べ替え', 'title'); tab.go('record')
     tab.check(page.locator('.liner').is_visible() and page.locator('.liner h2').text_content() == playing, '書斎で並べ替えて戻っても、のせた盤はそのまま', playing)
     tab.go('study'); tab.pick('読書ステータス', 'done'); tab.go('record')
-    tab.check(page.evaluate('document.body.dataset.mode') == 'shelf' and page.locator('.now-title').text_content() != playing, '書斎で絞り込んで外れた盤は、棚に戻す', playing)
+    tab.check(page.evaluate('document.body.dataset.mode') == 'shelf' and page.locator(FLOW + '.now-title').text_content() != playing, '書斎で絞り込んで外れた盤は、棚に戻す', playing)
     # 書いた直後に開き直しても、メモは残る
-    page.locator('.now .set').click(); page.locator('.liner textarea').fill('書いてすぐ開き直す'); page.reload(); page.wait_for_selector('.record-view')
+    page.locator(FLOW + '.set').click(); page.locator('.liner textarea').fill('書いてすぐ開き直す'); page.reload(); page.wait_for_selector('.record-view')
     tab.check(any(note.get('memo') == '書いてすぐ開き直す' for note in tab.store(['kindle-shelf-demo', 'notes'])), '書いた直後に開き直しても、メモは残る')
-    tab.go('study'); tab.pick('並べ替え', 'added'); tab.pick('読書ステータス', 'unread'); tab.go('record'); page.locator('.now').wait_for()
+    tab.go('study'); tab.pick('並べ替え', 'added'); tab.pick('読書ステータス', 'unread'); tab.go('record'); page.locator('.halls').wait_for()
     # 本棚を見ているあいだに並べ替えて記録を付けても、3D に戻ると同じ本を見ている
-    seen = page.locator('.now-title').text_content()
+    seen = page.locator(FLOW + '.now-title').text_content()
     tab.go('study'); tab.pick('並べ替え', 'title')
     open_book(tab, page.locator('.study .spine').first.get_attribute('aria-label').split('、')[0]); page.locator('dialog .stars button').nth(2).click(); tab.rest(0.3); tab.close(); clear(tab)
     tab.go('record')
-    tab.check(page.locator('.now-title').text_content() == seen, '並べ替えと評価のあとも、3D で見ていた本のまま', seen)
+    tab.check(page.locator(FLOW + '.now-title').text_content() == seen, '並べ替えと評価のあとも、3D で見ていた本のまま', seen)
     tab.go('study'); tab.pick('並べ替え', 'added'); tab.pick('読書ステータス', 'all')
     # 棚の「N 冊を見る」は、数字のとおりに出す
     tab.pick('読書ステータス', 'reading')
@@ -898,7 +1067,7 @@ def care(tab):
         touch('touchEnd', 0)
         grown = page.locator('.shelf-row').first.bounding_box()['height'] / before
         tab.check(grown > 1.3, '2 本指で広げた分だけ本が大きくなる', f'{grown:.2f} 倍')
-        page.evaluate("localStorage.clear()"); tab.reload(); page.wait_for_selector('.now'); tab.go('study')
+        page.evaluate("localStorage.clear()"); tab.reload(); page.wait_for_selector('.halls'); tab.go('study')
     else:
         # 右端の本の差し札が、細くつぶれない
         last = page.locator('.shelf-row').first.locator('.spine').last
@@ -912,12 +1081,12 @@ def care(tab):
     for width, height in (*sizes, VIEWS[tab.view]):
         page.set_viewport_size({'width': width, 'height': height})
         for view in ('record', 'deck', 'study'):
-            if view == 'deck': page.locator('.now .set').click(); page.locator('.liner').wait_for()
+            if view == 'deck': page.locator(FLOW + '.set').click(); page.locator('.liner').wait_for()
             else: tab.go(view)
             tab.shot(f'width-{width}-{view}', 0.9 if view == 'record' else 0.4)
             out = page.evaluate("""() => { const top = document.querySelector('.top').getBoundingClientRect(); return [...document.querySelectorAll('.top button, .top input')].filter((el) => el.checkVisibility()).filter((el) => { const box = el.getBoundingClientRect(); return box.right > innerWidth || box.bottom > top.bottom + 1 || box.width < 24; }).map((el) => el.className || el.type); }""")
             tab.check(not out, f'幅 {width} {view}: 上の帯に全部の操作が収まる', str(out))
-            if view == 'deck': page.locator('.transport .eject').click(); page.locator('.now').wait_for(); continue
+            if view == 'deck': page.locator('.eject').click(); page.locator('.halls').wait_for(); continue
             tab.tools(); tab.rest(0.1)
             hid = page.evaluate("(() => { const box = document.querySelector('.tools'); return [...box.querySelectorAll('button, select')].filter((el) => el.checkVisibility() && el.getBoundingClientRect().right > box.getBoundingClientRect().right + 1).map((el) => el.className || el.ariaLabel); })()")
             tab.check(not hid, f'幅 {width} {view}: 絞り込みの部品が横に切れない', str(hid)); tab.tools(False)
@@ -943,7 +1112,7 @@ def care(tab):
         tab.shot('small-turntable', 2)
         box = page.locator('.liner').bounding_box()
         tab.check(box['x'] < 40 and 260 < box['width'] < 360 and box['height'] > 220, '小さい横長でも、記録の欄は左側に高く出る', str(box))
-        page.locator('.transport .eject').click(); tab.go('study'); clear(tab)
+        page.locator('.eject').click(); tab.go('study'); clear(tab)
     if tab.touch:
         # 向きを変えると、横に流すかどうかの表示も付いてくる
         page.set_viewport_size({'width': 390, 'height': 844}); tab.rest(0.4)
@@ -956,15 +1125,22 @@ def care(tab):
 @scene
 def lookup(tab):
     page = tab.page
-    tab.check(not tab.asked, 'ここまでの外部通信は 0 件', str(tab.asked[:3]))
-    open_book(tab, '霧笛が二度鳴れば')
+    open_book(tab, '霧笛が二度鳴れば'); page.get_by_text('書誌と表紙を直す').click()
+    tab.check(page.get_by_role('button', name='書誌を再検索').count() == 0, 'デモの本には、外部へ聞くボタンを出さない')
+    tab.close(); clear(tab)
+    page.locator('.top .data').click(); page.locator('.data-sheet').get_by_text('取得しない', exact=True).click(); tab.close()
+    tab.drop([('Kindle.zip', kindle_zip(range(3))[0])]); tab.toast('新着 3 冊を追加')
+    tab.check(not tab.asked, '表紙の自動取得を切っておけば、取り込んでも通信しない', str(tab.asked[:3]))
+    open_book(tab, '架空の本 1')
     page.get_by_text('書誌と表紙を直す').click()
+    page.get_by_label('書名', exact=True).fill('架空の本 1 改訂版'); page.keyboard.press('Tab')
+    tab.until(page, "document.querySelector('#detail-query').value === '架空の本 1 改訂版'")  # 書名を直すと、調べる言葉も付いてくる
     ask = page.get_by_role('button', name='書誌を再検索')
     query = page.get_by_label('書名か ISBN')
     query.fill('見つからない本')
     ask.click()
     page.get_by_text('見つかりませんでした。').wait_for()
-    tab.check(tab.asked and all('ci.nii.ac.jp' in url for url in tab.asked), '押したときだけ問い合わせる', str(tab.asked))
+    tab.check(tab.asked and all('ci.nii.ac.jp' in url or '/images/P/B0TEST0001.' in url for url in tab.asked), '押したときだけ問い合わせる', str(tab.asked))
     page.locator('.seek').evaluate('(el) => el.scrollIntoView()')
     tab.shot('lookup-none')
     page.locator('#detail-query').fill('9784000000000')
@@ -985,12 +1161,16 @@ def lookup(tab):
     tab.check(len(tab.asked) == count, 'オフラインでは問い合わせない')
     tab.context.set_offline(False)
     tab.close(); clear(tab)
-    tab.asked.clear()
+    page.locator('.top .data').click()
+    page.get_by_text('自分の本棚をすべて消す').click(); page.get_by_text('すべて消す', exact=True).click()
+    tab.until(page, "document.querySelector('.count').textContent.includes('112')")
+    page.locator('.top .data').click(); page.locator('.data-sheet').get_by_text('自動で取得する', exact=True).click(); tab.close()
 
 
 @scene
 def many(tab):
     page = tab.page
+    tab.cover = real_covers(page, 1)[0]  # 表紙を集めながらでも滑らかなことを見る
     raw, secret = kindle_zip(range(2000))
     start = time.time()
     tab.drop([('Kindle.zip', raw)])
@@ -1013,21 +1193,35 @@ def many(tab):
     tab.tools(); page.get_by_text('続けて並べる', exact=True).click(); tab.tools(False)
     flat = page.evaluate(smooth)
     tab.tools(); page.get_by_text('ジャンル別', exact=True).click(); tab.tools(False)
-    tab.go('record'); page.wait_for_selector('.now')
+    tab.go('record'); page.wait_for_selector('.halls')
     paces = {}
-    for mode in ('フロー', 'クレート', 'ウォール', 'リング'):
-        page.locator('.modes').get_by_text(mode, exact=True).click()
-        page.locator('.now input[type=range]').fill('1000')
-        tab.rest(1.2)
-        page.evaluate("document.querySelector('.now input[type=range]').value = 1012; document.querySelector('.now input[type=range]').dispatchEvent(new Event('input'))")
-        paces[mode] = page.evaluate(smooth)[1]
+    for i, (id, name) in enumerate(HALLS):
+        page.keyboard.press(str(i + 1)); tab.rest(0.9)
+        slider = page.locator(f'.hall[data-layout={id}] input[type=range]')
+        slider.fill('1000'); tab.rest(0.7)
+        slider.evaluate("(el) => { el.value = 1012; el.dispatchEvent(new Event('input')); }")
+        paces[name] = page.evaluate(smooth)[1]
+    # 4 つの棚を、はじめから終わりまで縦に流す
+    page.keyboard.press('1'); tab.rest(1)
+    paces['縦に流す'] = page.evaluate(smooth.replace('.study', '.halls').replace('scrollBy(0, 90)', 'scrollBy(0, 40)'))[1]
     tab.shot('many-record', 0.6)
     print(f'  2,000 冊: 取り込み {took:.1f} 秒、要素 {nodes} 個、検索 {typed} ms、スクロールの間隔 中央 {pace[0]} ms・95% {pace[1]} ms（続けて並べる {flat[1]} ms）、3D の 95% {paces}、静止時 {calm}（{found} 冊）')
     tab.check(max(pace[1], flat[1], *paces.values()) < 60 + calm[1], '2,000 冊でも滑らか', f'{pace} {flat} {paces}（静止時 {calm}）')
     tab.go('study')
+    # 表紙のフォルダを一括で落とす。1 枚は 45 KB ほど
+    took = page.evaluate("""async (raw) => {
+      const bytes = Uint8Array.from(atob(raw), (c) => c.charCodeAt(0)), data = new DataTransfer();
+      for (let n = 0; n < 1800; n++) data.items.add(new File([bytes, new Uint8Array(Math.max(0, 45000 - bytes.length))], `B0TEST${String(n).padStart(4, 0)}.jpg`));
+      const from = performance.now(); document.body.dispatchEvent(new DragEvent('drop', { dataTransfer: data, bubbles: true, cancelable: true }));
+      while (![...document.querySelectorAll('.toast')].some((el) => el.textContent.includes('1,800 冊に表紙を反映'))) { if (performance.now() - from > 30000) return -1; await new Promise((done) => setTimeout(done, 20)); }
+      return Math.round(performance.now() - from); }""", base64.b64encode(tab.cover).decode())
+    print(f'  1,800 枚の表紙フォルダ: {took} ms')
+    tab.check(0 < took < 6000, '1,800 枚の表紙フォルダがまとめて付く', f'{took} ms')
+    tab.shot('many-covers', 0.6)
     page.locator('.top .data').click()
     page.get_by_text('自分の本棚をすべて消す').click(); page.get_by_text('すべて消す', exact=True).click()
     tab.until(page, "document.querySelector('.count').textContent.includes('112')")
+    tab.rest(0.5); tab.cover = None
 
 
 @scene
@@ -1036,19 +1230,157 @@ def flat(tab):
     tab.start(['--disable-3d-apis'])
     page = tab.page
     tab.go('record')
-    page.locator('.stage .flat').wait_for()
-    tab.check('平面で表示' in page.locator('.flat .hint').text_content(), '3D が使えないことを伝える')
-    page.locator('.now input[type=range]').fill('12')
-    tab.shot('flat', 0.6)
-    page.locator('.now .set').click()
+    page.locator(FLOW + '.flat').wait_for()
+    tab.check('平面で表示' in page.locator('.halls > .hint').text_content(), '3D が使えないことを伝える')
+    for i, (id, name) in enumerate(HALLS):
+        page.keyboard.press(str(i + 1)); tab.rest(0.8)
+        page.locator(f'.hall[data-layout={id}] input[type=range]').fill('12')
+        tab.check(page.locator(f'.hall[data-layout={id}] .flat-jacket').count() >= 5, f'{name}: 平面でもジャケットが並ぶ')
+        tab.shot(f'flat-{i + 1}', 0.4)
+    page.keyboard.press('1'); tab.rest(0.8)
+    page.locator(FLOW + '.set').click()
     page.locator('.liner').wait_for()
     tab.shot('flat-turntable', 0.6)
     disc, label = (page.locator(f'.flat-disc{part}').evaluate('(el) => { const box = el.getBoundingClientRect(); return [box.x + box.width / 2, box.y + box.height / 2]; }') for part in ('', ' canvas'))
     tab.check(max(abs(a - b) for a, b in zip(disc, label)) < 2, '平面の盤でも、ラベルは盤の真ん中', f'{disc} {label}')
-    page.locator('.transport .play').click(); page.locator('.liner .fav').click(); tab.toast('お気に入り')
+    page.locator('.play').click(); page.locator('.liner .fav').click(); tab.toast('お気に入り')
     tab.check(page.locator('.flat.stopped').count() == 1, '平面の盤は、★を押しても止まったまま')
-    page.locator('.transport .eject').click()
+    page.locator('.side-row').get_by_text('45分').click(); tab.rest(1.6)
+    tab.check(page.locator('.clock').text_content() == '残り 45:00', '止めたまま長さを替えても、時計は動き出さない', page.locator('.clock').text_content())
+    page.locator('.eject').click()
+    # 空のプレーヤーが棚をふさがない。となりのジャケットを押せて、絵の上でもページが流れる
+    was = page.locator(FLOW + '.now-title').text_content()
+    beside = page.locator(FLOW + '.flat-jacket').nth(3); beside.click(position={'x': beside.bounding_box()['width'] * 0.85, 'y': 40}); tab.rest(0.4)
+    tab.check(page.locator(FLOW + '.now-title').text_content() != was or page.locator('.liner').is_visible(), '平面のジャケットを押せる')
+    page.keyboard.press('Escape'); tab.rest(0.5)
+    middle = (VIEWS[tab.view][0] / 2, VIEWS[tab.view][1] * 0.4)
+    if tab.touch: swipe(tab, middle, 0, -150)
+    else: page.mouse.move(*middle); page.mouse.wheel(0, 240)
+    tab.rest(0.5)
+    tab.check(page.evaluate("document.querySelector('.halls').scrollTop") > 60, '平面の棚の上でも、ページが縦に流れる')
+    tab.start()  # 次の場面のために、3D の使えるブラウザに戻す
+
+
+def real_covers(page, count):
+    """実物の写真の代わりに使う、番号入りの赤紫の書影"""
+    return [base64.b64decode(raw) for raw in page.evaluate("""(count) => Array.from({ length: count }, (_, i) => {
+      const c = document.createElement('canvas'); c.width = 480; c.height = 700; const p = c.getContext('2d');
+      p.fillStyle = '#e6007e'; p.fillRect(0, 0, 480, 700); p.fillStyle = '#fff'; p.fillRect(60, 90, 360, 230);
+      p.fillStyle = '#e6007e'; p.font = '700 150px sans-serif'; p.textAlign = 'center'; p.fillText(i, 240, 260); p.fillStyle = '#ffd400'; p.fillRect(60, 560, 360, 60);
+      return c.toDataURL('image/jpeg', .9).split(',')[1]; })""", count)]
+
+def pink(tab, box):
+    """画面のその範囲で、書影の赤紫が占める割合（%）"""
+    raw = tab.page.screenshot(type='jpeg', quality=90, clip=box)
+    return tab.page.evaluate("""async (raw) => { const image = await createImageBitmap(new Blob([Uint8Array.from(atob(raw), (c) => c.charCodeAt(0))])); const c = new OffscreenCanvas(image.width, image.height), p = c.getContext('2d'); p.drawImage(image, 0, 0);
+      const d = p.getImageData(0, 0, c.width, c.height).data; let n = 0; for (let i = 0; i < d.length; i += 4) if (d[i] > 70 && d[i + 1] < d[i] * .45 && d[i + 2] > d[i] * .25 && d[i + 2] < d[i] * .95) n++; return +(400 * n / d.length).toFixed(2); }""", base64.b64encode(raw).decode())
+
+@scene
+def covers(tab):
+    """本物の表紙。書影のサーバーは手元のまねで、番号の末尾が 9 の本だけ画像が無い"""
+    page = tab.page
+    mine, whole = 'kindle-shelf-mine', {'x': 0, 'y': 0, **dict(zip(('width', 'height'), VIEWS[tab.view]))}
+    shots = real_covers(page, 62)
+    tab.cover = lambda code: shots[int(code[-4:])] if code.startswith('B0TEST') and code[-1] != '9' else None
+    # デモでは案内だけを出し、どの画面でも 1 件も通信しない
+    chip = page.locator('.cover-chip')
+    tab.check('自分の Kindle.zip を取り込むと本物の表紙を自動取得します（表紙フォルダの一括ドロップにも対応）' in chip.text_content(), 'デモの画面に、本物の表紙の案内が出ている')
+    tab.go('record'); page.wait_for_selector('.halls'); tab.rest(1.5)
+    tab.shot('covers-guide')
+    plain = pink(tab, whole)
+    chip.get_by_role('button', name='案内を閉じる').click()
+    tab.check(not chip.is_visible() and not tab.asked, 'デモの本棚では、外部への通信が 0 件', str(tab.asked[:3]))
+    # 取り込むと、見えている本から順に、ひとりでに替わっていく
+    raw, _ = kindle_zip(range(60))
+    tab.drop([('Kindle.zip', raw)])
+    tab.toast('新着 60 冊を追加')
+    since = time.time()
+    while time.time() - since < 10 and pink(tab, whole) < plain + 1: tab.rest(0.1)
+    tab.check(time.time() - since < 3, '取り込んで 3 秒以内に、棚の表紙が本物に替わり始める', f'{time.time() - since:.1f} 秒')
+    chip.wait_for()
+    tab.check(re.search(r'表紙を取得中[\d,]+ / 60', chip.text_content()), '進み具合が出る', chip.text_content())
+    tab.shot('covers-running', 0)
+    order = page.evaluate("[...document.querySelectorAll('.hall')].map((el) => el.dataset.layout)")
+    tab.check(order == ['flow', 'crate', 'wall', 'ring'], '区画の順番', str(order))
+    # 一時停止と再開
+    chip.get_by_role('button').click(); tab.rest(0.6)
+    count = len(tab.asked); tab.rest(1)
+    tab.check(len(tab.asked) == count and '一時停止中' in chip.text_content(), '一時停止で止まる', f'{count} → {len(tab.asked)} {chip.text_content()}')
+    chip.get_by_role('button').click()
+    # 待つあいだに、1 冊は画像を、1 冊は装丁を、本人が選ぶ
     tab.go('study')
+    for title, label in (('架空の本 49', None), ('架空の本 59', '装丁')):
+        open_book(tab, title); page.get_by_text('書誌と表紙を直す').click()
+        if label: page.locator('dialog .designs button').nth(3).click()
+        else: page.locator('dialog input[type=file]').set_input_files({'name': 'mine.png', 'mimeType': 'image/png', 'buffer': tiny_png(page)}); page.get_by_text('画像を外す').wait_for()
+        tab.close(); clear(tab)
+    for _ in range(400):
+        if not chip.is_visible(): break
+        tab.rest(0.1)
+    art = lambda table='art': page.evaluate("""([db, table]) => new Promise((done) => { const open = indexedDB.open(db); open.onsuccess = () => { const all = open.result.transaction(table).objectStore(table).getAllKeys(); all.onsuccess = () => { open.result.close(); done(all.result); }; }; })""", [mine, table])
+    tab.check(len(art()) == 54 and set(art('misses')) - {'B0TEST0049', 'B0TEST0059'} == {f'B0TEST00{n}9' for n in range(4)} and art('covers') == ['B0TEST0049'], '54 冊に付き、無い 4 冊に印が付き、本人が選んだ 2 冊には触れない', f"{len(art())} {art('misses')} {art('covers')}")
+    # どの画面でも本物になっている
+    def look(name):
+        tab.go('record'); page.wait_for_selector('.halls')
+        for i, (id, label) in enumerate(HALLS):
+            page.keyboard.press(str(i + 1)); tab.rest(1.4)
+            box = page.locator(f'.hall[data-layout={id}]').bounding_box()
+            top = max(0, box['y']); share = pink(tab, {'x': 0, 'y': top, 'width': whole['width'], 'height': min(whole['height'], box['y'] + box['height']) - top})
+            tab.check(share > 1.5, f'{name} {label}: 3D の棚に本物の表紙が並ぶ', f'{share}%')
+            tab.shot(f'covers-{name}-{i + 1}')
+        page.keyboard.press('1'); tab.rest(1)
+        page.locator(FLOW + '.set').click(); tab.rest(3.2)
+        area = page.locator('.deck-area').bounding_box()
+        tab.check(pink(tab, area) > 0.15, f'{name}: 盤のラベルも本物の表紙', f'{pink(tab, area)}%')
+        tab.shot(f'covers-{name}-deck')
+        page.locator('.eject').click(); tab.rest(1.6)
+        tab.go('study')
+        open_book(tab, '架空の本 8')
+        if page.locator('dialog .fav').get_attribute('aria-pressed') != 'true': page.locator('dialog .fav').click()
+        tab.rest(0.4)
+        page.locator('dialog .detail-cover canvas').first.scroll_into_view_if_needed(); tab.rest(0.2)
+        cover = page.locator('dialog .detail-cover canvas').first.bounding_box()
+        tab.check(pink(tab, cover) > 30, f'{name}: 詳細の表紙も本物', f'{pink(tab, cover)}%')
+        tab.shot(f'covers-{name}-detail')
+        tab.close(); page.locator('.study .face').first.wait_for(); tab.rest(1)
+        face = page.locator('.study .face').first.bounding_box()
+        tab.check(pink(tab, face) > 30, f'{name}: 書斎の面陳も本物', f'{pink(tab, face)}%')
+        tab.shot(f'covers-{name}-study'); clear(tab)
+        page.locator('.top .draw').click()
+        page.locator('.gacha .choices').first.get_by_text('すべて', exact=True).click()
+        if page.locator('.gacha-terms .toggle').get_attribute('aria-pressed') == 'true': page.locator('.gacha-terms .toggle').click()
+        page.locator('.gacha-go .primary').click(); tab.rest(1.6)
+        tab.shot(f'covers-{name}-draw'); tab.close()
+    look('fetched')
+    # 開き直すと、回線が無くても、すぐに同じ表紙が出る
+    tab.asked.clear(); tab.cut = True
+    tab.reload(); page.wait_for_selector('.study .spine'); look('offline')
+    tab.check(not tab.asked, '開き直しても、付いた本も無かった本も、もう探しに行かない', str(tab.asked[:3]))
+    tab.cut = False
+    # 無かった本だけを、頼まれたときに探し直す
+    page.locator('.top .data').click(); page.get_by_text('未取得の表紙を再取得').wait_for()
+    page.locator('.cover-status').scroll_into_view_if_needed(); tab.shot('covers-data')
+    page.get_by_text('未取得の表紙を再取得').click()
+    for _ in range(300):
+        if tab.asked and len(art('misses')) == 4: break
+        tab.rest(0.1)
+    codes = {re.search(r'/P/([A-Z0-9]+)', url)[1] for url in tab.asked if 'amazon' in url}
+    tab.check(codes == {'B0TEST0009', 'B0TEST0019', 'B0TEST0029', 'B0TEST0039'}, '再取得で探すのは、無かった本だけ', str(codes))
+    tab.close(); tab.rest(0.5); tab.asked.clear()
+    # 表紙のフォルダを落とすと、番号の合う本にまとめて付き、開き直しても残る
+    tab.drop([(f'B0TEST00{n}9.png', tiny_png(page)) for n in range(4)] + [('9784000000000.jpg', shots[1]), ('memo.jpg', shots[1])])
+    tab.toast('4 冊に表紙を反映しました。合う本の無い画像は 2 枚です。')
+    tab.reload(); page.wait_for_selector('.study .spine')
+    tab.check(sorted(art('covers')) == [f'B0TEST00{n}9' for n in range(5)] and not tab.asked, '落とした表紙が残り、外部へ聞かない', f"{art('covers')} {tab.asked[:3]}")
+    open_book(tab, '架空の本 19'); tab.shot('covers-dropped', 0.5); tab.close(); clear(tab)
+    # 切ると、新しい本が来ても探さない
+    page.locator('.top .data').click(); page.locator('.data-sheet').get_by_text('取得しない', exact=True).click(); tab.close()
+    raw, _ = kindle_zip(range(62)); tab.drop([('Kindle.zip', raw)]); tab.toast('新着 2 冊を追加、既存 60 冊'); tab.rest(1)
+    tab.check(not tab.asked and not chip.is_visible(), '設定を切ると、通信しない', str(tab.asked[:3]))
+    page.locator('.top .data').click(); page.locator('.data-sheet').get_by_text('自動で取得する', exact=True).click()
+    page.get_by_text('自分の本棚をすべて消す').click(); page.get_by_text('すべて消す', exact=True).click()
+    tab.until(page, "document.querySelector('.count').textContent.includes('112')")
+    tab.rest(0.5); tab.cover = None
 
 
 def main():
@@ -1077,9 +1409,10 @@ def main():
                         tab.problems.append('途中で止まった: ' + traceback.format_exc(limit=-3))
                         with contextlib.suppress(Exception): tab.page.screenshot(path=SHOTS / f'{view}-stopped-{name}.jpg', type='jpeg')
                         with contextlib.suppress(Exception): tab.start()
+                    if name not in OWN and tab.asked: tab.problems.append(f'デモの本棚なのに外部へ通信した: {tab.asked[:3]}')
+                    tab.asked.clear()
                     found = tab.problems[before:]
                     print(f"{'NG' if found else 'ok'}  {view} {name} {time.time() - start:.1f}s", *found, sep='\n    ' if found else ' ', flush=True)
-                if tab.asked: tab.problems.append(f'押していないのに外部へ通信した: {tab.asked[:3]}')
                 bad += len(tab.problems)
                 print(f'{view}: 確認 {tab.checks} 件、問題 {len(tab.problems)} 件', flush=True)
             finally:
