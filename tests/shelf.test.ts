@@ -8,9 +8,13 @@ import { GENRES, type Item } from '../src/core/types.ts';
 import { DESIGNS } from '../src/cover/draw.ts';
 import { contrast, paletteOf } from '../src/cover/palette.ts';
 import { MODES } from '../src/core/prefs.ts';
-import { layoutOf, wallRows, wallShot, type Pose } from '../src/record/layouts.ts';
-import { Quaternion, Vector3 } from 'three';
+import { layoutOf, wallGrid, wallShot, wallStop, type Pose } from '../src/record/layouts.ts';
+import { CASE, FOV } from '../src/record/shared.ts';
+import { PerspectiveCamera, Quaternion, Vector3 } from 'three';
 import { arrange, thickness, UNKNOWN_WIDTH, visibleRows, type Shape } from '../src/study/layout.ts';
+
+Object.assign(globalThis, { BroadcastChannel: undefined }); // 開いたままだと、テストが終わらない
+const { applyCamera, frameShot, pose: viewpoint } = await import('../src/record/hall.ts');
 
 const demo = demoLibrary();
 const items = demo.books.map((book) => toItem(book, demo.notes.get(book.id)));
@@ -77,12 +81,12 @@ test('装丁の数は、選ぶ側の数と同じ', () => assert.equal(DESIGNS.le
 test('3D の 4 つの魅せ方: 位置は有限で、選んだ本が正面に来て、左右・奥の並びが入れ替わらない', () => {
   const at = (mode: (typeof MODES)[number]['id'], d: number, row = 0, rows = 1): Pose => {
     const pose: Pose = { position: new Vector3(), quaternion: new Quaternion(), shade: 0, peek: 0 };
-    layoutOf(mode).pose(pose, d, row, rows);
+    layoutOf(mode).pose(pose, d, row, rows, 2.5);
     return pose;
   };
   for (const { id } of MODES) {
     for (const rect of [{ x: 0, y: 64, w: 1440, h: 600 }, { x: 0, y: 104, w: 390, h: 500 }, { x: 0, y: 50, w: 844, h: 240 }]) {
-      const { w, h, max } = layoutOf(id).shot?.(rect) ?? wallShot(wallRows(rect));
+      const { w, h, max } = layoutOf(id).shot?.(rect) ?? wallShot(wallGrid(rect));
       assert.ok(w > 0 && h > 0 && max > 0);
     }
     const front = at(id, 0);
@@ -97,6 +101,54 @@ test('3D の 4 つの魅せ方: 位置は有限で、選んだ本が正面に来
     }
     const order = (d: number) => (id === 'crate' ? -at(id, d).position.z : at(id, d).position.x);
     for (let d = 0; d < 3; d++) assert.ok(order(d + 1) > order(d), `${id}: ${d} 番目の隣が逆に並ぶ`);
+  }
+});
+
+test('ウォールの列は、スマホ縦で 3、横持ちとタブレットで 4〜5、パソコンで 5〜6', () => {
+  for (const [w, h, cols, rows] of [[390, 442, 3, 3], [390, 262, 3, 2], [360, 380, 3, 3], [844, 218, 5, 1], [820, 900, 4, 4], [1180, 482, 5, 2], [1440, 558, 6, 2], [1366, 426, 6, 2], [1920, 760, 6, 2]]) {
+    const grid = wallGrid({ x: 0, y: 0, w, h });
+    assert.deepEqual([grid.cols, grid.rows], [cols, rows], `${w}×${h}`);
+  }
+  for (let w = 300; w <= 2600; w += 20) for (let h = 90; h <= 1300; h += 30) {
+    const { cols, rows, ppu, gap } = wallGrid({ x: 0, y: 0, w, h });
+    const [least, most] = w < 560 ? [3, 3] : w < 1100 ? [4, 5] : w < 1240 ? [5, 5] : [5, 6];
+    assert.ok(cols >= least && cols <= most && rows >= 1 && rows <= 4 && ppu > 0, `${w}×${h}: ${cols} 列 ${rows} 段`);
+    assert.ok(gap > CASE.S / 2 + CASE.R + CASE.PEEK && Math.abs(gap * ppu * cols - w) < 1e-6, `${w}×${h}: 列は重ならず、画面の幅いっぱいに並ぶ`);
+  }
+});
+
+test('ウォールの棚は、端の列が画面の端にそろう所にだけ止まる', () => {
+  for (const [col, cols, end, at] of [[0, 3, 20, 1], [1, 3, 20, 1], [7, 3, 20, 7], [20, 3, 20, 19], [0, 6, 20, 2.5], [9, 6, 20, 8.5], [20, 6, 20, 17.5], [Infinity, 6, 20, 17.5], [0, 6, 2, 1], [2, 6, 2, 1], [0, 3, 0, 0]]) {
+    const stop = wallStop(col, cols, end);
+    assert.ok(Math.abs(stop - at) <= 1e-9 || (col === 9 && Math.abs(stop - at) === 1), `${cols} 列、全部で ${end + 1} 列、${col} 列目: ${stop}`);
+  }
+});
+
+test('3D のウォール: 画面の列は、選ばれて手前へ出ても画面に収まり、その外の列は少しも写らない', () => {
+  const camera = new PerspectiveCamera(FOV, 1, 0.1, 80), view = viewpoint(), corner = new Vector3();
+  const half = CASE.S / 2;
+  for (const [w, h, screen] of [[390, 442, 844], [390, 262, 664], [360, 380, 640], [844, 218, 390], [820, 900, 1180], [1440, 558, 900], [1920, 760, 1080]]) {
+    const rect = { x: 0, y: 0, w, h }, size = { w, h: screen }, grid = wallGrid(rect), { rows, cols, gap } = grid, shot = wallShot(grid);
+    frameShot(view, size, rect, shot.w, shot.h, shot.max, shot.at, shot.elevation);
+    applyCamera(camera, view, size, h);
+    const far = view.position.distanceTo(view.target);
+    /** d 列ずれた row 段目のジャケット（盤のはみ出しも含む）が写る範囲。画面の端が ±1 */
+    const seen = (d: number, row: number, focus: number) => {
+      const pose: Pose = { position: new Vector3(), quaternion: new Quaternion(), shade: 0, peek: 0 };
+      layoutOf('wall').pose(pose, d, row, rows, gap);
+      layoutOf('wall').react(pose, d, 0, focus, far);
+      const disc = CASE.R + CASE.PEEK - (1 - pose.peek) * 0.1; // 右へのぞく盤の端（jacket.ts の setPeek）
+      const spots = [[-half, -half], [-half, half], [half, -half], [half, half], [disc, 0]].map(([x, y]) => corner.set(x, y, 0).applyQuaternion(pose.quaternion).add(pose.position).project(camera).clone());
+      const xs = spots.map(({ x }) => x), ys = spots.map(({ y }) => y);
+      return { left: Math.min(...xs), right: Math.max(...xs), low: Math.min(...ys), high: Math.max(...ys) };
+    };
+    for (let row = 0; row < rows; row++) for (const focus of [0, 1]) for (let i = 0; i < cols; i++) {
+      const { left, right, low, high } = seen(i - (cols - 1) / 2, row, focus);
+      assert.ok(left > -1 && right < 1 && low > -1 && high < 1, `${w}×${h} の ${row} 段 ${i} 列目${focus ? '（選んだ本）' : ''}が切れる: ${[left, right, low, high].map((n) => n.toFixed(3))}`);
+    }
+    for (let row = 0; row < rows; row++) {
+      assert.ok(seen(-(cols + 1) / 2, row, 0).right < -1 && seen((cols + 1) / 2, row, 0).left > 1, `${w}×${h}: となりの列が写り込む`);
+    }
   }
 });
 

@@ -1,15 +1,17 @@
-// クレートの束は、縦に引くと指に付いて何枚でもめくれ、離すと勢いで滑って 1 枚に収まる。束の外と横の動きでは、めくれない
+// クレートは、束を縦に引くと指に付いて何枚でもめくれ、横に払うととなりの箱へ移る。向きは動き始めに決まり、途中で入れ替わらない
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
+import { setMaxListeners } from 'node:events';
+import { test, type TestContext } from 'node:test';
 import { Color, PerspectiveCamera, Scene } from 'three';
 import type { ModeId } from '../src/core/prefs.ts';
 import { demoLibrary } from '../src/core/demo.ts';
 import { toItem } from '../src/core/query.ts';
-import { land, onPull } from '../src/record/flick.ts';
+import { beside, land, onPull } from '../src/record/flick.ts';
 import './canvas.ts';
 
 // window も pointerdown と scroll を聞く。通信路は、開いたままだとテストが終わらない
 const page = new EventTarget();
+setMaxListeners(0, page); // 棚を作るたびに、1 つ増える
 Object.assign(globalThis, { BroadcastChannel: undefined, addEventListener: page.addEventListener.bind(page), MouseEvent: class extends Event { constructor(type: string, { clientX, clientY, detail, ...init }: MouseEventInit) { super(type, init); Object.assign(this, { clientX, clientY, detail }); } } });
 const { createHall } = await import('../src/record/hall.ts');
 const { FlatStage } = await import('../src/record/flat.ts');
@@ -22,7 +24,7 @@ const line = (dx: number, dy: number, steps = 8): Point[] => Array.from({ length
 function hand(el: EventTarget, frame = (_ms: number): void => {}) {
   let clock = 1000;
   const send = (type: string, [x, y]: Point, { target, ...more }: { target?: EventTarget; [key: string]: unknown } = {}) => {
-    const event = Object.assign(new Event(type, { cancelable: true }), { clientX: x, clientY: y, pointerId: 1, pointerType: 'touch', button: 0, isPrimary: true, detail: 1, touches: [{ clientX: x, clientY: y }], ...more });
+    const event = Object.assign(new Event(type, { cancelable: true }), { clientX: x, clientY: y, pointerId: 1, pointerType: 'touch', button: 0, buttons: 1, isPrimary: true, detail: 1, touches: [{ clientX: x, clientY: y }], ...more });
     Object.defineProperty(event, 'timeStamp', { value: clock });
     if (target) Object.defineProperty(event, 'target', { value: target }); // el の中の部品に触れて、el まで届いた
     el.dispatchEvent(event);
@@ -54,15 +56,15 @@ function hand(el: EventTarget, frame = (_ms: number): void => {}) {
 function pile(start = 40, size = 100) {
   const el = Object.assign(new EventTarget(), { setPointerCapture() {} }), drops: number[] = [], pulls: number[] = [];
   const clamp = (n: number) => Math.max(0, Math.min(size - 1, n));
-  const state = { at: start, onto: true, slow: false };
+  const state = { at: start, onto: true, slow: false }, row = { at: 3, lo: 2, hi: 4, pitch: 300 }, slides: number[] = [], leaves: number[] = [];
   onPull(el as unknown as HTMLElement, {
     on: () => state.onto,
     get at() { return state.at; },
     last: size - 1,
     pull(to) { state.at = clamp(to); pulls.push(state.at); },
     drop(to) { drops.push(to); if (!state.slow) state.at = clamp(to); },
-  });
-  return { el, state, pulls, drops, ...hand(el) };
+  }, { grab: () => ({ ...row }), slide: (to) => slides.push(to), leave: (way) => leaves.push(way) });
+  return { el, state, row, pulls, drops, slides, leaves, ...hand(el) };
 }
 
 test('収まる所: 動かなければ元の本、短く払えば 1 枚、長く引けば引いただけ、速く払えば勢いのぶんも進む', () => {
@@ -164,10 +166,72 @@ test('続けて払ってページを流しているあいだは、指の下へ�
   assert.ok(at.swipe(line(0, 200)) > 0, '札の列など、ほかの物が流れていても、めくれる');
 });
 
-test('横の動き、束の外、つまむ 2 本の指、ブラウザが取り上げた指では、めくれない', () => {
+test('横に払うと、払った向きの逆から、となりの箱が来る。束はめくれず、ページも流れない。軽くはじくか、箱の 3 割動かせば移る', () => {
+  for (const [run, v, pitch, way] of [
+    [30, 0.5, 370, 1], [-30, -0.5, 370, -1], [15, 2, 370, 0], // 25px に届かない指は、ぶれただけ
+    [70, 0, 370, 0], [90, 0, 370, 1], [-90, 0, 370, -1], [45, 0, 125, 1], [30, 0, 125, 0], // ゆっくり動かしたとき
+    [200, -0.5, 370, 0], [200, -0.1, 370, 1], // 離し際に戻す
+  ] as const) assert.equal(beside(run, v, pitch), way, `${run}px、${v}px/ms、間隔 ${pitch}`);
+  for (const onto of [true, false]) for (const way of [1, -1]) {
+    const at = pile();
+    at.state.onto = onto;
+    assert.equal(at.swipe(line(-150 * way, 20)), 8, 'そのあいだ、ページは流れない。束の外から払っても');
+    assert.deepEqual([at.leaves, at.pulls, at.drops, at.state.at], [[way], [], [], 40]);
+    assert.ok(at.slides.every((to, i) => (to - (at.slides[i - 1] ?? 3)) * way > 0), `箱は指に付いて動く: ${at.slides}`);
+    assert.ok(Math.abs((at.slides.at(-1)! - 3) * 300) - 143 < 0.01);
+    at.wait(2000); at.swipe(line(-1200 * way, 0));
+    assert.deepEqual([at.slides.at(-1), at.leaves], [3 + way, [way, way]], 'どんなに長く払っても、となりの箱まで');
+    at.wait(2000); at.swipe(line(-150 * way, 0), { end: 'pointercancel' });
+    assert.deepEqual(at.leaves, [way, way, way], 'iPhone が途中で取り上げても、そこまでの動きで移る');
+    at.wait(2000); at.swipe([...line(-150 * way, 0, 5), ...line(-150 * way, 0, 5).reverse(), [0, 0]]);
+    assert.equal(at.leaves.at(-1), 0, '行って戻れば、元の箱');
+    at.wait(2000); at.swipe(line(-50 * way, 0), { pace: 60 });
+    assert.equal(at.leaves.at(-1), 0, 'ゆっくり少しだけなら、元の箱');
+  }
+  const end = pile();
+  Object.assign(end.row, { at: 0, lo: 0, hi: 1 });
+  end.swipe(line(300, 0));
+  assert.deepEqual([[...new Set(end.slides)], end.leaves], [[0], [0]], '先頭の箱より左へは、動かない');
+  end.send('pointerdown', [195, 300]);
+  for (const x of [300, 495, 435]) { end.wait(200); end.send('pointermove', [x, 300]); }
+  assert.equal(end.slides.at(-1), 0.2, '端を越えて動かした指も、戻せばすぐに付いてくる');
+});
+
+test('縦か横かは、動き始めの 7px で決まり、指を離すまで替わらない', () => {
   const at = pile();
-  for (const path of [line(-300, 0), line(300, 10, 3), line(-24, 5, 2), line(-120, 110), line(150, -150), [...line(-60, 0), [-60, 100], [-60, 300]] as Point[]]) at.swipe(path);
-  assert.deepEqual([at.state.at, at.pulls, at.drops], [40, [], []], '横と斜め。横に動いてから縦に曲がっても');
+  assert.equal(at.swipe([...line(0, 90, 6), ...line(-300, 0, 6).map(([x]): Point => [x, 90])], { pace: 30 }), 12);
+  assert.deepEqual([at.slides, at.leaves], [[], []], '縦にめくっている途中で横へ流れても、箱は替わらない');
+  assert.ok(at.state.at > 40);
+  at.wait(2000); at.state.at = 40; at.pulls.length = 0; at.drops.length = 0;
+  assert.equal(at.swipe([...line(-150, 0, 6), ...line(0, 300, 6).map(([, y]): Point => [-150, y])]), 12, '横に動いてから縦に曲がっても、ページは流れない');
+  assert.deepEqual([at.pulls, at.drops, at.state.at, at.leaves], [[], [], 40, [1]], '本もめくれない');
+  for (const [path, axis] of [[line(-120, 110), 'x'], [line(150, -150), 'x'], [line(-110, 120), 'y'], [[[0, 6], [-60, 8], [-120, 8]], 'x'], [[[-5, 0], [-6, 60], [-6, 120]], 'y']] as [Point[], string][]) {
+    const one = pile(); one.swipe(path);
+    assert.equal(one.slides.length ? 'x' : one.pulls.length ? 'y' : '', axis, String(path));
+  }
+  // 滑っている束を止めた指が、そのまま横へ動いたら、束は 1 枚に収まり、箱が動く
+  const slow = pile(); slow.state.slow = true;
+  slow.swipe(line(0, 180, 6)); slow.state.at = 44.4; slow.wait(100);
+  slow.swipe(line(-150, 0));
+  assert.deepEqual([slow.drops.at(-1), slow.leaves], [44, [1]]);
+});
+
+test('束の外では、向きの分からない指をページに渡す。iPhone は最初の touchmove で決めるので、はっきり横なら、すぐに止める', () => {
+  const first = (start: number, onto: boolean, ...[x, y]: Point) => { // pointermove が先に来るとは限らない
+    const at = pile(start);
+    at.state.onto = onto;
+    at.send('pointerdown', [195, 300]);
+    return at.send('touchmove', [195 + x, 300 + y]).defaultPrevented;
+  };
+  for (const [start, onto, where] of [[40, false, '束の外'], [0, true, 'はじめの本の上']] as const) {
+    assert.deepEqual([first(start, onto, -7, 1), first(start, onto, 8, 0), first(start, onto, -30, 25)], [true, true, true], where);
+    assert.deepEqual([first(start, onto, 1, 0), first(start, onto, 6, -1), first(start, onto, 7, -8), first(start, onto, 2, -30)], [false, false, false, false], where);
+  }
+  for (const way of [1, -1]) { const at = pile(way < 0 ? 0 : 99); at.swipe(line(-150 * way, 0)); assert.deepEqual([at.leaves, at.pulls], [[way], []], '端の本の上からでも、箱は移れる'); }
+});
+
+test('束の外の縦の動き、つまむ 2 本の指、ブラウザが取り上げた指では、めくれない', () => {
+  const at = pile();
   at.state.onto = false;
   assert.equal(at.swipe(line(0, 300)) + at.swipe(line(0, -300)), 0, '束の外の指は、ページを流す');
   assert.deepEqual(at.pulls, []);
@@ -179,6 +243,10 @@ test('横の動き、束の外、つまむ 2 本の指、ブラウザが取り�
   assert.equal(at.state.at, 40, 'めくりかけは戻る');
   at.swipe(line(0, 200), { end: 'pointercancel' });
   assert.equal(at.state.at, 40);
+  assert.deepEqual(at.leaves, []);
+  at.send('pointerdown', [195, 300]); at.send('pointermove', [100, 300]); at.send('pointermove', [40, 300]);
+  at.send('pointerdown', [300, 300], { pointerId: 2, isPrimary: false });
+  assert.deepEqual(at.leaves, [0], '横に動かしている途中で 2 本目が触れたら、元の箱へ戻る');
 });
 
 test('引いた指を離しても、下のジャケットを押したことにはならない。押しただけなら届く', () => {
@@ -193,6 +261,7 @@ test('引いた指を離しても、下のジャケットを押したことに�
   at.swipe(line(0, 0)); assert.equal(click(), true, 'そのあとに押した');
   at.swipe(line(60, 0)); at.state.onto = false;
   at.swipe(line(0, 0)); assert.equal(click(), true, 'そのあとに、束の外を押した');
+  at.swipe(line(60, 0)); assert.equal(click(), false, '束の外から横に払った');
 });
 
 test('押した指が少しぶれても、押したことになる（iPhone は、touchmove を止めると click を作らない）', () => {
@@ -255,7 +324,7 @@ test('滑っている束に触れると、そこで止まる。止めただけ�
 // ---------- 3D の棚
 const items = demoLibrary().books.map((book) => toItem(book));
 const LOWER: Point = [195, 500], PLATE: Point = [195, 570]; // 倒した山の上と、箱の前の板の上
-function hall(name: ModeId, index = 40) {
+function hall(name: ModeId, index = 40, count = 3, first = 1) {
   const canvas = Object.assign(new EventTarget(), {
     style: {}, clientHeight: 700, setPointerCapture() {}, getContext: () => ({}), getBoundingClientRect: () => ({ left: 0, top: 0, width: 390, height: 700 }),
   });
@@ -263,23 +332,22 @@ function hall(name: ModeId, index = 40) {
   const seen: number[] = [], boxes: number[] = [], plays: number[] = [];
   let flips = 0;
   const made = createHall(name, canvas as unknown as HTMLCanvasElement, studio as never, { onIndex: (i) => seen.push(i), onBox: (step) => boxes.push(step), onAisle() {}, onPlayRequest: (i) => plays.push(i), onFlip: () => flips++ });
-  const box = (n: number) => ({ name: String(n), items, at: index });
-  made.setView([box(0), box(1), box(2)], 1, index, 0);
+  const see = (now: number, way = 0) => made.setView(Array.from({ length: count }, (_, n) => ({ name: String(n), items, at: index })), now, index, way);
+  see(first);
   made.frame({ x: 0, y: 100, w: 390, h: 500 });
   made.look(0);
   const frame = (ms: number) => { made.step(ms / 1000); }, pen = hand(canvas, frame);
   /** そのまま ms だけ待つ。棚もそのぶん動く */
   const run = (ms: number) => { pen.wait(ms); for (let t = 0; t < ms; t += 16) frame(16); };
   run(16);
-  return { made, studio, canvas, seen, boxes, plays, flips: () => flips, run, ...pen };
+  return { made, studio, canvas, seen, boxes, plays, flips: () => flips, run, see, aisle: () => made.props(0).aisle.at, ...pen };
 }
 
-test('3D のクレートは、選んでいる箱の束の上でだけ、縦に引いてめくれる。左右の余白、上の背景、横の箱、横の動きでは動かない', () => {
+test('3D のクレートは、選んでいる箱の束の上でだけ、縦に引いてめくれる。左右の余白、上の背景、横の箱では動かない', () => {
   const at = hall('crate');
   for (const spot of [[10, 350], [380, 350], [30, 250], [360, 450], [195, 20], [60, 110], [195, 690]] as Point[]) {
     assert.equal(at.swipe(line(0, 150), { at: spot }) + at.swipe(line(0, -150), { at: spot }), 0, `${spot} はページを流す`);
   }
-  at.swipe(line(-300, 0)); at.swipe(line(-150, 100));
   assert.deepEqual([at.made.index, at.seen, at.boxes], [40, [], []]);
   for (const spot of [[195, 300], [150, 300], [240, 350]] as Point[]) { assert.ok(at.swipe(line(0, 30, 3), { at: spot }) > 0, `${spot} は束の上`); at.run(1500); }
   assert.deepEqual([at.made.index, at.seen, at.flips()], [43, [41, 42, 43], 3], '短く払うと 1 枚ずつ。1 枚に 1 回、音が鳴る');
@@ -331,15 +399,92 @@ test('盤が棚へ戻る途中でも、束を引ける。引きずったペン�
   const click = (spot: Point) => { page.dispatchEvent(new Event('pointerdown')); at.send('pointerdown', spot, { pointerType: 'pen' }); at.send('pointermove', [195, 300], { pointerType: 'pen' }); at.send('pointerup', [195, 300], { pointerType: 'pen' }); at.send('click', [195, 300]); };
   at.studio.scene.updateMatrixWorld(true); // 描く代わり
   click([10, 350]);
-  assert.deepEqual([at.made.index, at.plays], [21, []]);
+  assert.deepEqual([at.made.index, at.plays, at.boxes], [21, [], [-1]], '横に引いたペンは、箱を移る');
+  at.run(1500);
   click([190, 300]);
   assert.deepEqual(at.plays, [21], 'その場で押せば、のる');
 });
 
-test('マウスと、ほかの棚は前のまま: クレートを横に引けば隣の箱、縦に引けば本。フローは指で続けて送れる', () => {
+test('3D のクレートは、どこから横に払っても、1 回でとなりの箱へ。通路は指に付いて動き、先頭と末尾の箱より先へは出ない', () => {
   const at = hall('crate');
-  at.swipe(line(-200, 0), { pointerType: 'mouse' });
-  assert.deepEqual([at.made.index, at.boxes], [40, [1]]);
+  for (const spot of [[195, 300], [10, 350], [360, 450], [195, 20], LOWER, PLATE] as Point[]) {
+    at.boxes.length = 0;
+    assert.equal(at.swipe(line(-150, 10), { at: spot }) + at.swipe(line(150, -10), { at: spot }), 16, `${spot} から払うあいだ、ページは流れない`);
+    assert.deepEqual(at.boxes, [1, -1], `${spot}: 左へ払えば右どなり、右へ払えば左どなり`);
+    at.run(1500);
+  }
+  assert.deepEqual([at.made.index, at.seen, at.flips(), at.plays], [40, [], 0, []], '本はめくれず、音もしない');
+  at.send('pointerdown', [195, 300]);
+  for (const x of [145, 95]) { at.wait(16); at.send('pointermove', [x, 300]); }
+  assert.ok(at.aisle() > 1.1 && at.aisle() < 1.5, `通路が付いてくる: ${at.aisle()}`);
+  const held = at.aisle();
+  at.run(200);
+  assert.equal(at.aisle(), held, '触れているあいだは、指の所に留まる');
+  at.send('pointermove', [-2000, 300]);
+  assert.equal(at.aisle(), 2, '長く引いても、となりの箱が正面に来た所で止まる');
+  at.send('pointerup', [-2000, 300]);
+  // 9 つ以上は輪に見えるが、払って動くのは先頭から末尾まで
+  for (const count of [3, 11]) for (const [now, way] of [[0, -1], [count - 1, 1]] as const) {
+    const end = hall('crate', 40, count, now), seen: number[] = [];
+    end.made.near = true;
+    for (const [i, path] of [line(-200 * way, 0), line(-60 * way, 0, 3)].entries()) {
+      end.send('pointerdown', [195, 300]);
+      for (const [x] of path) { end.wait(16); end.run(16); end.send('pointermove', [195 + x, 300]); seen.push(end.aisle()); }
+      end.send('pointerup', [195 + path.at(-1)![0], 300]);
+      for (let t = 0; t < 40; t++) { end.run(16); seen.push(end.aisle()); }
+      assert.deepEqual([[...new Set(seen)], end.boxes], [[now], []], `${count} 箱の${way < 0 ? '先頭' : '末尾'}では動かない (${i})`);
+    }
+    // 1 つ手前から強く払っても、端の箱を行き過ぎない
+    end.see(now - way); end.run(1500); seen.length = 0;
+    end.swipe(line(-120 * way, 0, 3), { pace: 8 }); end.see(now, way);
+    for (let t = 0; t < 90; t++) { end.run(16); seen.push(end.aisle()); }
+    assert.ok(end.boxes.length === 1 && end.boxes[0] === way && seen.every((to) => (to - now) * way < 1e-9) && seen.at(-1) === now, `${count} 箱: ${seen}`);
+  }
+});
+
+test('札を押して離れた箱へ滑っている途中でも、横に払えば、その箱のとなりへ', () => {
+  // 11 箱は輪なので、3 から 9 へは、先頭と末尾の継ぎ目を越えて近いほうから滑る
+  for (const [count, from, to, way] of [[8, 0, 5, -1], [8, 5, 0, 1], [8, 2, 4, -1], [11, 3, 9, 1], [11, 0, 9, 1], [11, 0, 9, -1], [11, 8, 1, -1]]) for (const ms of [96, 208, 304]) {
+    const at = hall('crate', 40, count, from);
+    at.made.near = true;
+    at.see(to, 0); at.run(ms);
+    at.swipe(line(-150 * way, 0));
+    assert.deepEqual(at.boxes, [way], `${count} 箱の ${from} から ${to} へ滑り始めて ${ms}ms`);
+  }
+  for (const [from, to, way] of [[0, 5, -1], [7, 2, 1]]) { // 滑り出してすぐに、逆へ大きく払っても、端の箱の外は見せない
+    const at = hall('crate', 40, 8, from);
+    at.made.near = true;
+    at.see(to, 0); at.run(48); at.swipe(line(-1200 * way, 0));
+    assert.equal(at.aisle(), from);
+  }
+});
+
+test('ウォールを流している途中で盤をのせても、棚は列のそろう所に止まる', () => {
+  Object.assign(globalThis, { window: { setTimeout: () => 0 } }); // 止まってから吸着する時計。盤が出ているあいだは働かない
+  for (const count of [6, 9, 13]) {
+    const at = hall('wall', 10);
+    at.made.frame({ x: 0, y: 0, w: 1440, h: 558 });
+    at.made.goTo(0, true); at.made.goTo(10, true); // 右端の列の本を選ぶ
+    for (let i = 0; i < count; i++) { at.run(16); at.send('wheel', [195, 300], { deltaX: 60, deltaY: 0, deltaMode: 0 }); }
+    at.run(16); at.made.present(at.made.index); at.made.setOut(true); at.run(3000);
+    const { pan, gap } = at.made.props(0);
+    assert.ok(pan > 2.6 * gap && Math.abs((pan / gap) % 1 - 0.5) < 1e-9, `${count} 回: ${pan / gap} 列目で止まる`);
+    // 収まるのを待たずに、何も無い所を押さえても
+    at.made.setOut(false);
+    for (let i = 0; i < count; i++) { at.run(16); at.send('wheel', [195, 300], { deltaX: 10, deltaY: 0, deltaMode: 0 }); }
+    at.run(112); at.send('pointerdown', [700, 2], { pointerType: 'mouse' }); at.run(200); at.send('pointerup', [700, 2], { pointerType: 'mouse' }); at.run(3000);
+    const after = at.made.props(0).pan / gap;
+    assert.ok(Math.abs(after % 1 - 0.5) < 1e-9, `${count} 回: ${after} 列目で止まる`);
+    let shown = 0;
+    at.studio.scene.traverseVisible(({ parent, scale }) => { if (parent?.parent === at.studio.scene && scale.y > 0) shown++; }); // 床に映る組は、上下が逆
+    assert.equal(shown, 12, '止まれば、画面に並ぶ 6 列 2 段だけを描く');
+  }
+});
+
+test('マウスでも同じ: クレートを横に引けば隣の箱、縦に引けば本。フローは指で続けて送れる', () => {
+  const at = hall('crate');
+  at.swipe(line(-200, 0), { pointerType: 'mouse' }); at.swipe(line(200, 0), { pointerType: 'mouse' }); at.swipe(line(100, 100), { pointerType: 'mouse' });
+  assert.deepEqual([at.made.index, at.boxes], [40, [1, -1, -1]]);
   const drags = ([[195, 300], [10, 350]] as Point[]).map((spot) => { at.made.goTo(40, true); at.swipe(line(0, 300, 30), { at: spot, pointerType: 'mouse', pace: 40 }); return at.made.index; });
   assert.ok(drags[0] > 41 && drags[0] === drags[1], `マウスは、束の外で引いても同じ: ${drags}`);
   const flow = hall('flow');
@@ -353,23 +498,30 @@ class Part extends EventTarget {
   up: Part | null = null;
   kids: Part[] = [];
   name = '';
-  style = { cssText: '' };
+  style = { cssText: '', vars: {} as Record<string, string>, setProperty(key: string, value: string) { this.vars[key] = value; } };
   setAttribute(key: string, value: string) { if (key === 'class') this.name = value; }
   append(...kids: Part[]) { for (const kid of kids) kid.up = this; this.kids.push(...kids); }
   replaceChildren(...kids: Part[]) { this.kids = []; this.append(...kids); }
   closest(selector: string): Part | null { return `.${this.name}` === selector ? this : this.up?.closest(selector) ?? null; }
   setPointerCapture() {}
+  getAnimations() { return []; }
+  clientWidth = 200;
 }
 
-test('平面のクレートは、ジャケットの上でだけめくれる。ジャケットを並べる枠の空いた所と、その外では、ページが流れる', (t) => {
+function flat(t: TestContext) {
   Object.assign(globalThis, { Node: Part, devicePixelRatio: 1, cancelAnimationFrame() {} });
   Object.assign(document, { fonts: { load: () => new Promise(() => {}) } }); // 書体を待たせておけば、表紙は描かれない
   t.mock.method(document, 'createElement', () => new Part());
-  const art = { flow: new Part(), crate: new Part(), wall: new Part(), ring: new Part() }, seen: number[] = [];
-  const events = { hall: () => ({ onIndex: (i: number) => seen.push(i), onFlip() {} }), onCue() {} };
-  const stage = new FlatStage(art as never, new Part() as never, events as never, true);
+  const art = { flow: new Part(), crate: new Part(), wall: new Part(), ring: new Part() }, seen: number[] = [], steps: number[] = [];
+  const events = { hall: () => ({ onIndex: (i: number) => seen.push(i), onFlip() {}, onBox: (step: number) => steps.push(step) }), onCue() {}, groove: () => 0 };
+  return { art, seen, steps, stage: new FlatStage(art as never, new Part() as never, events as never, true) };
+}
+
+test('平面のクレートは、ジャケットの上でだけめくれる。ジャケットを並べる枠の空いた所と、その外では、ページが流れる', (t) => {
+  const { art, seen, steps, stage } = flat(t);
   const last = items.length - 1, at = hand(art.crate), row = art.crate.kids[0];
-  stage.setView('crate', [{ name: 'すべて', items, at: last }], 0, last);
+  const boxes = ['すべて', 'ひとつめ', 'ふたつめ'].map((name) => ({ name, items, at: last }));
+  stage.setView('crate', boxes, 0, last);
   assert.deepEqual([row.name, row.kids.map(({ name }) => name)], ['flat-row', ['flat-jacket']], '末尾では、1 枚だけが枠の下寄りに置かれる');
   const cover = row.kids[0].kids[0];
   let under: Part | null = null; // 指の真下にある部品。target は、ブラウザが触れたとみなした部品
@@ -382,4 +534,48 @@ test('平面のクレートは、ジャケットの上でだけめくれる。�
   under = cover;
   assert.equal(at.swipe(line(0, -36), { target: cover }), 8, 'ジャケットの上なら、めくれる');
   assert.deepEqual(seen, [last - 1]);
+  // 横の払いは、枠の空いた所でも、その外でも、箱を移る。先頭と末尾で止まる
+  for (const [now, dx, want] of [[0, -100, [1]], [0, 100, []], [1, -100, [1]], [1, 100, [-1]], [2, -100, []], [2, 100, [-1]]] as const) for (const on of [cover, row, art.crate]) {
+    under = on; steps.length = 0;
+    stage.setView('crate', boxes, now, 40);
+    assert.equal(at.swipe(line(dx, 5), { target: on }), 8, 'ページは流れない');
+    assert.deepEqual([steps, seen], [want, [last - 1]], `${now} 番目の箱で ${dx}px`);
+    assert.ok(!(row.style as { translate?: string }).translate, '離せば、真ん中に戻る');
+  }
+});
+
+test('平面のウォールも、3D と同じ段と列。払うと画面に並ぶ列のぶんだけ動き、見えている本を選んでも動かない', (t) => {
+  const { art, seen, stage } = flat(t), at = hand(art.wall), row = art.wall.kids[0], last = items.length - 1;
+  const lay = () => row.kids.map(({ style }) => [...style.cssText.matchAll(/--(?:d|row|far):(-?[\d.]+)/g)].map(([, n]) => Number(n)));
+  stage.setView('wall', [{ name: '', items, at: 0 }], 0, 0);
+  const close = (x: number) => { page.dispatchEvent(new Event('pointerdown')); at.send('pointerup', [x, 300]); }; // 絞り込みを閉じるだけのタップ。棚には、触れ始めが届かない
+  close(330);
+  assert.equal(seen.length, 0);
+  for (const [w, h, cols, rows] of [[390, 442, 3, 3], [844, 218, 5, 1], [1440, 558, 6, 2]]) {
+    const rect = { x: 0, y: 0, w, h };
+    stage.setFocus({ halls: { flow: rect, crate: rect, wall: rect, ring: rect }, deck: rect, slot: null });
+    stage.goTo('wall', 0);
+    const spots = lay(), edge = (cols - 1) / 2;
+    assert.equal(spots.length, cols * rows, `${w}×${h}`);
+    assert.deepEqual([[...new Set(spots.map(([d]) => d))], [...new Set(spots.map(([, r]) => r))]], [Array.from({ length: cols }, (_, i) => i - edge), Array.from({ length: rows }, (_, i) => i - (rows - 1) / 2)]);
+    assert.deepEqual(spots.map(([, , far]) => far), spots.map((_, i) => +(i > 0)), '選んでいる 1 枚だけが、手前へ出る');
+    const { '--size': size, '--gap': gap } = art.wall.style.vars;
+    assert.ok(parseFloat(size) * 1.1 < parseFloat(gap) && Math.abs(parseFloat(gap) * cols - w) < 0.01, `${w}×${h}: 列は重ならず、画面の幅いっぱいに並ぶ`);
+    const [first] = row.kids, kids = [...row.kids];
+    seen.length = 0;
+    stage.goTo('wall', rows * cols - 1);
+    assert.deepEqual([row.kids.every((kid, i) => kid === kids[i]), lay().map(([, , far]) => far).lastIndexOf(0)], [true, rows * cols - 1], '見えている本を選んでも、壁は動かず、表紙も描き直さない');
+    at.swipe(line(-120, 0));
+    assert.deepEqual([seen, row.kids.includes(first), lay().length], [[2 * rows * cols - 1], false, rows * cols], '左へ払うと、次の列が並ぶ');
+    at.swipe(line(120, 0));
+    assert.equal(seen.at(-1), rows * cols - 1, '右へ払えば、戻る');
+    const still = seen.length;
+    close(330);
+    at.swipe(line(0, 200), { end: 'pointercancel' }); close(30);
+    at.send('pointerdown', [195, 300]); close(30); // マウスを、棚の外で離していた
+    assert.equal(seen.length, still, '触れ始めを受け取っていない指では、動かない');
+    for (let i = 0; i < 40; i++) at.swipe(line(-120, 0));
+    assert.equal(seen.at(-1), last, '最後の本で止まる');
+    assert.ok(lay().every(([d]) => Math.abs(d) <= edge) && lay().some(([d]) => d === edge), '最後の列は、画面の右端にそろう');
+  }
 });

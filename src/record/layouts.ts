@@ -15,8 +15,8 @@ export interface Shot { w: number; h: number; max: number; at: Vector3; elevatio
 export const CRATE = { half: 1.2, floor: 0.08, front: 2.65, back: -3.0, lip: 0.46, side: 1.05, z: 0.7 };
 /** 木箱の並ぶ通路。pitch=箱の間隔、side=中央の左右に置く箱の数（超横長の画面でも端が切れない数） */
 export const AISLE = { pitch: CRATE.half * 2 + CRATE_GAP, side: 4 };
-/** 壁の棚。gapX/gapY=隣との間隔、base=最下段の中心の高さ、z=ジャケットの中心 */
-export const WALL = { gapX: 2.34, gapY: 2.5, base: 1.5, z: WALL_Z + 0.32 };
+/** 壁の棚。gapX=列の間隔のうちいちばん狭いもの、gapY=段の間隔、base=最下段の中心の高さ、z=ジャケットの中心、x=カメラの横の位置（盤が右へ少しはみ出しているので、そのぶん右を写す） */
+export const WALL = { gapX: 2.34, gapY: 2.5, base: 1.5, z: WALL_Z + 0.32, x: 0.1 };
 /** 円形の台。n=1 周の枚数、radius=ジャケットまでの半径、z=円の中心 */
 export const RING = { n: 14, radius: 5, z: 2.2 };
 
@@ -42,19 +42,20 @@ const PILE = 4; // 倒した山のうち見える枚数。これより古いも�
 /**
  * pose(o, d, row, rows): 中央から d（小数可）離れたジャケットの姿勢を o に書く。
  *   o = { position, quaternion, shade, peek, hide }。d がどれだけ遠くても破綻しない（魅せ方の切替中に使う）
- * react(o, d, hover, focus): 指した・選んだジャケットの反応を o に足す（0..1）
+ * react(o, d, hover, focus, dist): 指した・選んだジャケットの反応を o に足す（0..1）。dist=ウォールの、カメラまでの距離
  * reach: 中央の前後に描く範囲。shot(rect): カメラ。UI の無い矩形に w×h を収める
+ * gap: ウォールの列の間隔。画面の幅に合わせて変わる
  * drag: 指の動き(px) → pos。pull: 盤を出す前にジャケットを抜き出す向き。arc: デッキへ運ぶ途中の高さ
  */
 interface Layout {
   reach(cols: number): [before: number, after: number];
   shot?(rect: Rect): Shot;
-  drag(dx: number, dy: number, ppu: number): number;
+  drag(dx: number, dy: number, ppu: number, gap: number): number;
   pull: Vector3;
   arc: number;
   mirror: boolean;
-  pose(o: Pose, d: number, row: number, rows: number): void;
-  react(o: Pose, d: number, hover: number, focus: number): void;
+  pose(o: Pose, d: number, row: number, rows: number, gap: number): void;
+  react(o: Pose, d: number, hover: number, focus: number, dist: number): void;
 }
 const LAYOUT: Record<ModeId, Layout> = {
   flow: {
@@ -78,7 +79,7 @@ const LAYOUT: Record<ModeId, Layout> = {
     reach: () => [PILE + 1, 12],
     // 横持ちのスマホでは箱の手前を画面の外へ送り、ジャケットを大きく見せる。箱の名札は見えなくなるので、下の札が代わりをする（style.css）
     shot: (rect) => ({ w: 2.7, max: 215, elevation: 0.5, ...(rect.h < 300 && rect.w > rect.h * 2.5 ? { h: 3.5, at: new Vector3(0, 1.12, 0.5) } : { h: 4.05, at: new Vector3(0, 0.92, 0.6) }) }),
-    drag: (_dx, dy, ppu) => dy / (ppu * 0.5), // マウスだけ。横に引けば隣の箱へ（hall.ts）。指は flick.ts
+    drag: (_dx, dy, ppu) => dy / (ppu * 0.5), // マウスだけ。指と、横の動きは flick.ts
     pull: new Vector3(0, 0.85, 0.5),
     arc: 0.9,
     mirror: false,
@@ -104,17 +105,23 @@ const LAYOUT: Record<ModeId, Layout> = {
   },
   wall: {
     reach: (cols) => [Math.ceil(cols / 2 + 0.6), Math.ceil(cols / 2 + 0.6)],
-    drag: (dx, _dy, ppu) => -dx / (ppu * WALL.gapX),
+    drag: (dx, _dy, ppu, gap) => -dx / (ppu * gap),
     pull: new Vector3(0, 0, 1.1),
     arc: 0.4,
     mirror: false,
-    pose(o, d, row, rows) {
-      o.position.set(d * WALL.gapX, wallY(row, rows), WALL.z);
+    pose(o, d, row, rows, gap) {
+      o.position.set(d * gap, wallY(row, rows), WALL.z);
       o.quaternion.set(-0.03, 0, 0, 1).normalize();
       o.shade = 0.7;
       o.peek = 0;
     },
-    react(o, _d, hover, focus) { const k = Math.max(hover, focus); o.position.z += k * 0.5; o.shade += k * 0.38; o.peek = k; },
+    react(o, _d, hover, focus, dist) {
+      const k = Math.max(hover, focus);
+      o.position.x -= (o.position.x - WALL.x) * k * 0.65 / dist; // 手前へ出ると外へ寄って写る。端の列の本が、画面からはみ出さないように
+      o.position.z += k * 0.5;
+      o.shade += k * 0.38;
+      o.peek = k;
+    },
   },
   ring: {
     reach: () => [RING.n / 2, RING.n / 2],
@@ -145,9 +152,24 @@ export function pileOf(before: number, after: number): Box3[] {
 export const layoutOf = (name: ModeId): Layout => LAYOUT[name];
 
 export const wallY = (row: number, rows: number): number => WALL.base + (rows - 1 - row) * WALL.gapY;
-/** ウォールの段数。スマホ縦は 3 列見えるように 4 段、ほかは 1 枚 200px 前後になる段数 */
-export const wallRows = (rect: Rect): number => (rect.h > rect.w * 1.1 ? 4 : clamp(Math.round(rect.h / 200), 2, 4));
-export const wallShot = (rows: number): Shot => ({
-  w: 2.4, h: rows * WALL.gapY + 0.5, max: 150,
-  at: new Vector3(0, WALL.base + ((rows - 1) * WALL.gapY) / 2 + 0.12, WALL.z), elevation: 0.02,
+const EAVES = 0.4; // 段のほかに要る、上の灯りと下の棚板の高さ
+/** 壁に並ぶ段と列。ppu=1 単位の px、gap=列の間隔 */
+export interface Grid { rows: number; cols: number; ppu: number; gap: number }
+/** 列の数は、スマホ縦で 3、横持ちとタブレットで 4〜5、パソコンで 5〜6。横に持ったタブレットと小さなパソコンは幅で見分けられないので、どちらにも合う 5。段は 4 まで。その中で、ジャケットがいちばん大きく並ぶ組を選ぶ。列の間隔を画面の幅に合わせるので、端の列は途中で切れない */
+export function wallGrid({ w, h }: Rect): Grid {
+  let best: Grid = { rows: 0, cols: 0, ppu: 0, gap: 0 };
+  for (const cols of w < 560 ? [3] : w < 1100 ? [4, 5] : w < 1240 ? [5] : [5, 6]) for (let rows = 1; rows <= 4; rows++) {
+    const ppu = Math.min(w / (cols * WALL.gapX), h / (rows * WALL.gapY + EAVES));
+    if (rows * cols * ppu ** 2 > best.rows * best.cols * best.ppu ** 2) best = { rows, cols, ppu, gap: w / (cols * ppu) };
+  }
+  return best;
+}
+/** 列 col にいちばん近い、棚の止まる位置（画面の中央の列）。cols=画面に並ぶ列、end=最後の列。列が途中で切れず、端の列が画面の端にそろう所にだけ止まる */
+export function wallStop(col: number, cols: number, end: number): number {
+  const half = Math.min(cols - 1, end) / 2;
+  return clamp(half + Math.round(col - half), half, end - half);
+}
+export const wallShot = ({ rows, cols, gap }: Grid): Shot => ({
+  w: cols * gap, h: rows * WALL.gapY + EAVES, max: Infinity,
+  at: new Vector3(WALL.x, WALL.base + ((rows - 1) * WALL.gapY) / 2 + 0.2, WALL.z), elevation: 0.02,
 });

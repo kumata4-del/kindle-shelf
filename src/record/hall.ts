@@ -4,13 +4,14 @@ import type { ModeId } from '../core/prefs.ts';
 import type { Item } from '../core/types.ts';
 import type { Covers } from './covers.ts';
 import { onPull } from './flick.ts';
-import { AISLE, CRATE, RING, WALL, apart, layoutOf, mod, pileOf, ringed, standing, wallRows, wallShot, wallY, type Rect } from './layouts.ts';
+import { AISLE, CRATE, RING, apart, layoutOf, mod, pileOf, ringed, standing, wallGrid, wallShot, wallStop, wallY, type Rect } from './layouts.ts';
 import { FOV } from './shared.ts';
 import { createShelf, type Box, type Lane, type Placed } from './shelf.ts';
 
 const TAU = Math.PI * 2;
 const TAN = Math.tan((FOV * Math.PI) / 360);
 const DWELL = 160; // ms
+const SPRING = 8.5; // 通路を滑らせるばねの速さ (1/秒)
 
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
 
@@ -55,7 +56,7 @@ export function createGaze() {
 export interface HallEvents {
   /** 選んでいる本が替わった */
   onIndex(index: number): void;
-  /** クレートで step 個となりの箱へ。exact=その箱そのものを押した */
+  /** クレートで step 個となりの箱へ。exact=その箱そのものを押した。そうでなければ払ったので、両端で止まる */
   onBox(step: number, exact: boolean): void;
   /** 木箱の通路が動いた。at=正面の箱（小数可）、pitch=箱の間隔 (px) */
   onAisle(at: number, pitch: number): void;
@@ -77,7 +78,7 @@ export interface Studio {
   /** この区画へ戻ってくる途中のジャケットと、それを写している canvas とカメラ */
   coming(hall: Hall): { object: Object3D; canvas: HTMLCanvasElement; camera: PerspectiveCamera } | null;
 }
-interface Drag { id: number; x: number; y: number; pos: number; moved: boolean; caught: boolean; aside: boolean; samples: [time: number, at: number][] }
+interface Drag { id: number; x: number; y: number; pos: number; moved: boolean; caught: boolean; samples: [time: number, at: number][] }
 
 export type Hall = ReturnType<typeof createHall>;
 export function createHall(name: ModeId, canvas: HTMLCanvasElement, studio: Studio, { onIndex, onBox, onAisle, onPlayRequest, onFlip }: HallEvents) {
@@ -89,8 +90,7 @@ export function createHall(name: ModeId, canvas: HTMLCanvasElement, studio: Stud
   const view = pose(), shot = pose();
   const gaze = createGaze();
   let items: Item[] = [];
-  let rows = 1; // ウォールの段数。ほかは 1
-  let cols = 0; // ウォールで画面に入る列数（小数）
+  let rows = 1, cols = 1, gap = 1; // ウォールの段と列の数、列の間隔。ほかは 1
   let ppu = 200; // 中央ジャケット位置での 1 単位あたりの CSS px
   let pos = 0; // 棚の位置。単位は layouts.ts を参照
   let target = 0;
@@ -101,7 +101,7 @@ export function createHall(name: ModeId, canvas: HTMLCanvasElement, studio: Stud
   // 木箱の通路。at=正面に来ている箱（小数可）、goal=いま見ている箱、v=速さ（箱/秒）、lit=指した箱、on=いまも指しているか、glow=その明るさ
   const aisle: Lane & { v: number; on: boolean } = { at: 0, goal: 0, v: 0, lit: null, on: false, glow: 0, names: [''], frustum: new Frustum() };
   const lamp = { x: 0, y: wallY(0, 1), k: 1 }; // ウォールの選んでいる 1 枚を照らす灯り
-  const fixture = { flow: +(name === 'flow'), crate: +crated, wall: +wall, ring: +(name === 'ring'), pan: 0, turn: 0, rows: 1, spot: lamp, aisle };
+  const fixture = { flow: +(name === 'flow'), crate: +crated, wall: +wall, ring: +(name === 'ring'), pan: 0, gap: 1, turn: 0, rows: 1, spot: lamp, aisle };
   const amb = new Color('#6a5a4a'), tone = new Color().copy(amb); // 部屋の灯りの色。選んでいる本の色を、ゆっくり追いかける
   const tmpM = new Matrix4(), tmpV = new Vector3(), box = new Box3();
 
@@ -112,13 +112,10 @@ export function createHall(name: ModeId, canvas: HTMLCanvasElement, studio: Stud
   // ---------- 棚の移動 ----------
   const last = () => Math.max(0, items.length - 1);
   const colOf = (i: number) => Math.floor(i / rows);
-  /** 棚の端。ウォールは端の列が画面の端に来たら止める */
-  function ends(): [first: number, last: number] {
-    if (!wall) return [0, last()];
-    const half = (cols - 1) / 2 - 0.2;
-    return colOf(last()) <= half * 2 ? [colOf(last()) / 2, colOf(last()) / 2] : [half, colOf(last()) - half];
-  }
-  const within = (t: number) => { const [lo, hi] = ends(); return clamp(t, lo, hi); };
+  /** 位置 t にいちばん近い、止まれる所 */
+  const stop = (t: number) => wallStop(t, cols, colOf(last()));
+  /** 棚の端より先へは動かさない。ウォールは、端の列が画面の端に来たら止める */
+  const within = (t: number) => clamp(t, stop(0), stop(Infinity));
   /** 本 i を選ぶ。棚は動かさない */
   function choose(i: number): void {
     bias = colOf(i) - target;
@@ -130,7 +127,7 @@ export function createHall(name: ModeId, canvas: HTMLCanvasElement, studio: Stud
   /** 選んでいる本が中央に来る位置へ、動きを付けずに合わせる */
   function center(): void {
     byHand = false;
-    pos = target = within(colOf(index));
+    pos = target = stop(colOf(index));
     choose(index);
   }
   function setTarget(t: number): void {
@@ -150,8 +147,7 @@ export function createHall(name: ModeId, canvas: HTMLCanvasElement, studio: Stud
   }
   /** 流し終えたら、最寄りの 1 枚（ウォールは 1 列）に揃える */
   function settle(t: number): void {
-    const [lo, hi] = ends();
-    setTarget(t <= lo ? lo : t >= hi ? hi : Math.round(t));
+    setTarget(stop(t));
     bias = colOf(index) - target;
     if (reducedMotion) pos = target;
     touch();
@@ -161,8 +157,8 @@ export function createHall(name: ModeId, canvas: HTMLCanvasElement, studio: Stud
     byHand = false;
     setHover(null);
     i = clamp(Math.round(i), 0, last());
-    // ウォールで既に見えている本なら、棚は動かさず灯りだけを移す
-    if (!wall || Math.abs(colOf(i) - target) > (cols - 1) / 2 - 0.2) target = within(colOf(i));
+    // ウォールで既に見えている本なら、棚は動かさず灯りだけを移す。流している途中だったなら、列のそろう所へ止める
+    target = stop(Math.abs(colOf(i) - target) > (cols - 1) / 2 ? colOf(i) : target);
     const moved = i !== index;
     choose(i);
     if (moved) onIndex(i);
@@ -183,8 +179,8 @@ export function createHall(name: ModeId, canvas: HTMLCanvasElement, studio: Stud
     const glow = aisle.glow + (+aisle.on - aisle.glow) * (1 - Math.exp(-dt * 11));
     const lighting = Math.abs(glow - aisle.glow) > 0.002;
     if (lighting) aisle.glow = glow;
-    if (drag?.aside || (aisle.at === aisle.goal && !aisle.v)) return lighting;
-    const w = 8.5, e = Math.exp(-w * dt), x = aisle.at - aisle.goal, t = (aisle.v + w * x) * dt; // 行き過ぎずに止まるばね
+    if (gripped || (aisle.at === aisle.goal && !aisle.v)) return lighting;
+    const w = SPRING, e = Math.exp(-w * dt), x = aisle.at - aisle.goal, t = (aisle.v + w * x) * dt; // 行き過ぎずに止まるばね
     aisle.at = aisle.goal + (x + t) * e;
     aisle.v = (aisle.v - w * t) * e;
     if (reducedMotion || (Math.abs(aisle.at - aisle.goal) < 0.0008 && Math.abs(aisle.v) < 0.01)) park();
@@ -209,10 +205,11 @@ export function createHall(name: ModeId, canvas: HTMLCanvasElement, studio: Stud
     return best;
   }
 
-  // ---------- 指とマウス。縦の動きはページのもの（クレートの束の上で触れた指だけは別。flick.ts）。棚が受けるのは、横の動きと、押した・指した場所だけ ----------
+  // ---------- 指とマウス。縦の動きはページのもの。棚が受けるのは、横の動きと、押した・指した場所だけ。クレートの指の動きと、マウスの横の動きは flick.ts ----------
   const ray = new Raycaster();
   const point = new Vector2();
   let drag: Drag | null = null;
+  let gripped = false; // 通路を手で動かしている
   let tapped = false; // 直前の操作が、引きずらずに離したものか
   const press = new Vector2();
   let snap = 0;
@@ -231,13 +228,32 @@ export function createHall(name: ModeId, canvas: HTMLCanvasElement, studio: Stud
     get last() { return last(); },
     pull(to) { setTarget(to); pos = target; touch(); },
     drop: settle,
+  }, {
+    grab() {
+      studio.finishClosing(); // 記録の変更が並びに反映されると、箱の番号も変わる
+      gripped = true;
+      setHover(null);
+      canvas.style.cursor = 'grabbing';
+      // 輪に並べていても、払って動くのは先頭の箱から末尾の箱まで。札を押して離れた箱へ滑っている途中でも、受けた所から動かせる
+      const { at, goal } = aisle, n = Math.max(1, aisle.names.length), seat = mod(goal, n), on = (slot: number) => (ringed(n) ? slot : clamp(slot, 0, n - 1));
+      return { at, lo: Math.min(at, seat ? on(Math.min(at, goal) - 1) : goal), hi: Math.max(at, seat < n - 1 ? on(Math.max(at, goal) + 1) : goal), pitch: ppu * AISLE.pitch };
+    },
+    slide(to) { aisle.at = to; touch(); },
+    leave(way, v) {
+      gripped = false;
+      canvas.style.cursor = '';
+      if (way) onBox(way, false);
+      const most = SPRING * Math.abs(aisle.goal - aisle.at); // これより速いと、ばねが行き過ぎて、端の箱の外が見える
+      aisle.v = clamp(v * 1000, -most, most);
+      touch();
+    },
   });
   addEventListener('pointerdown', () => { tapped = false; }, true); // 長押しのあとは click が来ない。残った印で、小窓を閉じるタップを棚に効かせない
   canvas.addEventListener('pointerdown', (e) => {
     if (e.button || drag) return;
     press.set(e.clientX, e.clientY);
-    if (crated && e.pointerType !== 'mouse') { tapped = true; return; } // クレートの指の動きは flick.ts が受ける。ここで受けるのは、押したときだけ
-    drag = { id: e.pointerId, x: e.clientX, y: e.clientY, pos, moved: false, caught: false, aside: false, samples: [[e.timeStamp, pos]] };
+    if (crated && e.pointerType !== 'mouse') { tapped = true; return; } // ここで受けるのは、押したときだけ
+    drag = { id: e.pointerId, x: e.clientX, y: e.clientY, pos, moved: false, caught: false, samples: [[e.timeStamp, pos]] };
     // 流れているウォールは、触れたら止まる。止めただけの指で本を開かない
     if (wall && Math.abs(target - pos) > 0.3) { drag.caught = true; setTarget(pos); }
     canvas.setPointerCapture(e.pointerId);
@@ -253,25 +269,25 @@ export function createHall(name: ModeId, canvas: HTMLCanvasElement, studio: Stud
     if (!drag.moved) {
       // 指の縦の動きは、ページを流すもの
       if (far < 7 || (e.pointerType !== 'mouse' && Math.abs(dy) >= Math.abs(dx))) return;
+      if (crated && Math.abs(dx) >= Math.abs(dy)) { drag = null; return; } // 横の動きは、箱を移る
       drag.moved = true;
       studio.finishClosing(); // 記録の変更が並びに反映されると、位置も箱の番号も変わる
       Object.assign(drag, { pos, samples: [[drag.samples[0][0], pos]] }); // 押さえている間に棚が動いていても、いまの場所から引く
-      drag.aside = crated && Math.abs(dx) > Math.abs(dy); // クレートをマウスで横に引くと、本をめくらずに通路を動かす
-      if (drag.aside) Object.assign(drag, { pos: aisle.at, samples: [[e.timeStamp, aisle.at]] });
       drag.x += (dx / far) * 7;
       drag.y += (dy / far) * 7;
       canvas.style.cursor = 'grabbing';
       setHover(null);
     }
-    const to = drag.pos + (drag.aside ? -(e.clientX - drag.x) / (ppu * AISLE.pitch) : form.drag(e.clientX - drag.x, e.clientY - drag.y, ppu));
+    const to = drag.pos + form.drag(e.clientX - drag.x, e.clientY - drag.y, ppu, gap);
     drag.samples.push([e.timeStamp, to]);
     if (drag.samples.length > 6) drag.samples.shift();
-    if (drag.aside) aisle.at = to; else { setTarget(to); pos = target; }
+    setTarget(to);
+    pos = target;
     touch();
   });
   const release = (e: PointerEvent) => {
     if (!drag || e.pointerId !== drag.id) return;
-    const { pos: start, moved, caught, samples, aside } = drag;
+    const { moved, caught, samples } = drag;
     drag = null;
     tapped = e.type === 'pointerup' && !moved && !caught;
     canvas.style.cursor = '';
@@ -279,17 +295,9 @@ export function createHall(name: ModeId, canvas: HTMLCanvasElement, studio: Stud
       const [t0, a] = samples[0];
       const [t1, b] = samples.at(-1)!;
       const v = e.timeStamp - t1 < 80 && t1 > t0 ? (b - a) / (t1 - t0) : 0; // 棚の単位/ms
-      if (aside) {
-        // 箱の幅の 3 割動かすか、軽くはじけば隣へ。勢いだけで 2 箱は進まない。滑っている途中に払っても、触れた所から測る
-        const far = aisle.at - start, way = Math.sign(far), step = way * Math.max(Math.floor(Math.abs(far) + 0.7), +(v * way > 0.001));
-        aisle.v = clamp(v * 1000, -12, 12);
-        touch();
-        if (step) onBox(step, false);
-        return;
-      }
       const run = wall ? cols * 2 : 45;
       settle(pos + clamp(v * 260, -run, run));
-    } else if (caught) settle(pos);
+    } else if (caught || (wall && target !== stop(target))) settle(pos); // 流したホイールが収まる前に押さえていた壁も、ここでそろえる
   };
   canvas.addEventListener('pointerup', release);
   canvas.addEventListener('pointercancel', release); // ページが流れ始めた
@@ -326,7 +334,7 @@ export function createHall(name: ModeId, canvas: HTMLCanvasElement, studio: Stud
     setHover(null);
     const px = e.deltaX * (e.deltaMode === 1 ? 33 : e.deltaMode === 2 ? size.h : 1);
     // マウスの 1 ノッチは必ず 1 枚（ウォールは 1 列）。トラックパッドの細かい量は積算して、止まったら最寄りに吸着
-    setTarget(target + (Math.abs(px) >= 80 ? Math.sign(px) * Math.max(1, Math.round(Math.abs(px) / 110)) : px / (wall ? ppu * WALL.gapX : 70)));
+    setTarget(target + (Math.abs(px) >= 80 ? Math.sign(px) * Math.max(1, Math.round(Math.abs(px) / 110)) : px / (wall ? ppu * gap : 70)));
     clearTimeout(snap);
     snap = window.setTimeout(() => { if (!out && !drag) { settle(target); hover = e; } }, 130);
     touch();
@@ -345,7 +353,7 @@ export function createHall(name: ModeId, canvas: HTMLCanvasElement, studio: Stud
     if (wall && i !== null && i !== index) rest = window.setTimeout(() => { if (!out && !drag && items[i]) { choose(i); onIndex(i); touch(); } }, DWELL);
   }
   function stepHover(): void {
-    if (!hover || drag || pos !== target || aisle.at !== aisle.goal) return; // 棚が止まってから、指の下にあるものを拾う
+    if (!hover || drag || gripped || pos !== target || aisle.at !== aisle.goal) return; // 棚が止まってから、指の下にあるものを拾う
     aim(hover);
     const free = !studio.coming(hall);
     const i = free ? shelf.pick(ray) : null;
@@ -379,22 +387,20 @@ export function createHall(name: ModeId, canvas: HTMLCanvasElement, studio: Stud
     setOut(on: boolean): void { out = on; shelf.hidden(on ? index : null); },
     /** 盤を出す前に、本 i を正面へ。ウォールで見えている本は、棚を動かさずにその場から抜き出す */
     present(i: number): void {
-      if (wall && Math.abs(colOf(i) - pos) < cols / 2 + 0.4) { setHover(null); target = pos; choose(i); } else goTo(i, true);
+      if (wall && Math.abs(colOf(i) - stop(pos)) < cols / 2) { setHover(null); pos = target = stop(pos); choose(i); } else goTo(i, true);
       drag = null;
       canvas.style.cursor = '';
     },
     /** UI の無い矩形（区画の左上から測る）に、棚を収める */
     frame(rect: Rect): void {
       hall.height = Math.max(1, canvas.clientHeight);
-      const r = wall ? wallRows(rect) : 1;
-      const s = form.shot?.(rect) ?? wallShot(r);
+      const grid = wallGrid(rect), s = form.shot?.(rect) ?? wallShot(grid);
       ppu = frameShot(view, size, rect, s.w, s.h, s.max, s.at, s.elevation);
-      const c = wall ? size.w / (ppu * WALL.gapX) : 0;
-      if (r !== rows || c !== cols) {
-        rows = r;
-        cols = c;
-        shelf.setGrid(rows, cols);
-        center();
+      if (wall) {
+        const fresh = grid.rows !== rows || grid.cols !== cols;
+        ({ rows, cols, gap } = grid);
+        shelf.setGrid(grid, view.position.distanceTo(view.target));
+        if (fresh) center();
       }
       hall.dirty = true;
     },
@@ -443,10 +449,11 @@ export function createHall(name: ModeId, canvas: HTMLCanvasElement, studio: Stud
     /** 什器の置き方。灯りが選んだ 1 枚へ動いている間は、描いたあとも dirty が残る */
     props(dt: number) {
       if (wall) {
-        fixture.pan = pos * WALL.gapX;
+        fixture.pan = pos * gap;
+        fixture.gap = gap;
         fixture.rows = rows;
         const lit = hovered ?? index;
-        const x = (lit === index ? bias : colOf(lit) - pos) * WALL.gapX - lamp.x, y = wallY(lit % rows, rows) - lamp.y;
+        const x = (lit === index ? bias : colOf(lit) - pos) * gap - lamp.x, y = wallY(lit % rows, rows) - lamp.y;
         lamp.x += x * (1 - Math.exp(-dt * 12));
         lamp.y += y * (1 - Math.exp(-dt * 12));
         if (Math.abs(x) + Math.abs(y) > 0.004) hall.dirty = true;

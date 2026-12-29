@@ -557,16 +557,19 @@ def gacha(tab):
     tab.go('study')
 
 
-def swipe(tab, at, dx, dy, steps=8, pace=0.012, during=lambda: None):
-    """指で払う。縦に流すか、棚が受けるかは、ブラウザが touch-action を見て決める"""
+def swipe(tab, at, dx, dy, steps=8, pace=0.012, during=lambda: None, then=None):
+    """指で払う。縦に流すか、棚が受けるかは、ブラウザが touch-action を見て決める。then=離さずに、続けて曲げて動かす量"""
     cdp = tab.context.new_cdp_session(tab.page)
     touch = lambda kind, *points: cdp.send('Input.dispatchTouchEvent', {'type': kind, 'touchPoints': [{'x': x, 'y': y} for x, y in points]})
     touch('touchStart', at)
-    for step in range(1, steps + 1): touch('touchMove', (at[0] + dx * step / steps, at[1] + dy * step / steps)); tab.rest(pace); during()
+    for x, y, (go_x, go_y) in [(*at, (dx, dy))] + ([(at[0] + dx, at[1] + dy, then)] if then else []):
+        for step in range(1, steps + 1): touch('touchMove', (x + go_x * step / steps, y + go_y * step / steps)); tab.rest(pace); during()
     touch('touchEnd')
     cdp.detach()
 
 
+COLUMNS = {'pc': (6, 2), 'phone': (3, 3), 'wide': (5, 1)}  # ウォールの、画面に並ぶ列と段
+box_at = lambda page: page.locator('.crates button').evaluate_all("(all) => all.findIndex((el) => el.getAttribute('aria-pressed') === 'true')")  # 正面の箱の番号
 HALLS = [('flow', 'フロー'), ('crate', 'クレート'), ('wall', 'ウォール'), ('ring', 'リング')]
 
 @scene
@@ -625,8 +628,8 @@ def record(tab):
         # 何も写っていない画面は、PNG にすると極端に小さい
         size = len(page.screenshot(clip={'x': 0, 'y': top, 'width': width * 0.5, 'height': (height - top) * 0.5}))
         tab.check(size > 30000, f'{name}: 何か写っている', f'{size} バイト')
-        # 横に払うと本が送られ、ページは縦に動かない。クレートだけは、指では何も動かず、マウスで引くと隣のジャンルの箱へ
-        seen = lambda: page.locator('.crates [aria-pressed=true]').text_content() if id == 'crate' and not tab.touch else slider(id).input_value()
+        # 横に払うと本が送られ、ページは縦に動かない。クレートだけは、隣のジャンルの箱へ
+        seen = lambda: page.locator('.crates [aria-pressed=true]').text_content() if id == 'crate' else slider(id).input_value()
         was, stay = seen(), roll()
         middle = (width * (0.32 if tab.view == 'wide' else 0.5), top + (height - top) * 0.3)
         if tab.touch: swipe(tab, middle, -150, 0)
@@ -634,8 +637,7 @@ def record(tab):
             page.mouse.move(*middle); page.mouse.down()
             for step in range(1, 7): page.mouse.move(middle[0] - step * 26, middle[1]); tab.rest(0.02)
             page.mouse.up()
-        still = id == 'crate' and tab.touch
-        tab.check((seen() == was) == still and roll() == stay, f'{name}: 横に払うと{"、何も動かない" if still else "棚が送られ、ページは動かない"}', f'{was} → {seen()}、{stay} → {roll()}')
+        tab.check(seen() != was and roll() == stay, f'{name}: 横に払うと棚が送られ、ページは動かない', f'{was} → {seen()}、{stay} → {roll()}')
         if not tab.touch:
             was = seen(); page.mouse.wheel(120, 0); tab.rest(0.3)
             tab.check(seen() != was and roll() == stay, f'{name}: 横のホイールでも送られる', f'{was} → {seen()}')
@@ -714,7 +716,7 @@ def record(tab):
     tab.check(aligned('ring'), '見えなくなったボタンは、Enter で押されない')
     # 半分だけ見えている棚から出した盤も、画面にそろった棚へ戻る
     page.evaluate("document.querySelector('.halls').scrollTop = document.querySelectorAll('.hall')[2].offsetTop - innerHeight * .62"); tab.rest(0.4)
-    hall('wall').locator('canvas').click(position={'x': width * 0.5, 'y': 60}); page.locator('.liner').wait_for(); tab.rest(1)
+    hall('wall').locator('canvas').click(position={'x': width * 0.55, 'y': 110}); page.locator('.liner').wait_for(); tab.rest(1)
     page.keyboard.press('Escape'); hall('wall').locator('.set').wait_for()
     tab.check(aligned('wall'), '半分だけ見えていた棚は、戻ったときに画面にそろう')
     tab.shot('record-back', 2.6)
@@ -1237,13 +1239,13 @@ def flat(tab):
         page.locator(f'.hall[data-layout={id}] input[type=range]').fill('12')
         tab.check(page.locator(f'.hall[data-layout={id}] .flat-jacket').count() >= 5, f'{name}: 平面でもジャケットが並ぶ')
         tab.shot(f'flat-{i + 1}', 0.4)
-        # いちばん前のジャケットをマウスで引く。クレートだけは縦に引いた時にめくれる。引き始めたジャケットを押したことにはならない
-        for dx, dy, want in [(70, 0, 12), (30, 0, 12), (0, 40, 13)] if id == 'crate' else [(70, 0, 13)]:
-            front = page.locator(f'.hall[data-layout={id}] .flat-jacket').nth((2, 0, 4, 3)[i]).bounding_box()
-            x, y = front['x'] + front['width'] / 2, front['y'] + front['height'] / 2
+        # 選んでいるジャケットをマウスで引く。クレートは、縦に引くとめくれ、横に引くと隣の箱へ移る。ウォールは、画面に並ぶ列のぶんだけ動く。引き始めたジャケットを押したことにはならない
+        cols, rows = COLUMNS[tab.view]
+        for dx, dy, want, box in [(0, 40, 13, 0), (70, 0, 0, 1), (-70, 0, 13, 0)] if id == 'crate' else [(70, 0, 12 + cols * rows if id == 'wall' else 13, 0)]:
+            x, y = page.locator(f'.hall[data-layout={id}] .flat-jacket').evaluate_all("(all) => { const box = all.find((el) => +el.style.getPropertyValue('--far') === 0).getBoundingClientRect(); return [box.x + box.width / 2, box.y + box.height / 2]; }")
             page.mouse.move(x + dx / 2, y - dy / 2); page.mouse.down(); page.mouse.move(x - dx / 2, y + dy / 2, steps=4); page.mouse.up(); tab.rest(0.8)
-            got = (page.locator(f'.hall[data-layout={id}] input[type=range]').input_value(), page.locator('body[data-mode=shelf]').count())
-            tab.check(got == (str(want), 1), f'{name}: 平面をマウスで横に {dx}、縦に {dy} 引くと、{"何も動かない" if want == 12 else "本が 1 冊送られる"}', str(got))
+            got = (page.locator(f'.hall[data-layout={id}] input[type=range]').input_value(), box_at(page), page.locator('body[data-mode=shelf]').count())
+            tab.check(got == (str(want), box, 1), f'{name}: 平面をマウスで左に {dx}、下に {dy} 引くと、{box} 番目の箱の {want + 1} 冊目になる', str(got))
     page.keyboard.press('1'); tab.rest(0.8)
     page.locator(FLOW + '.set').click()
     page.locator('.liner').wait_for()
@@ -1268,8 +1270,57 @@ def flat(tab):
     tab.start()  # 次の場面のために、3D の使えるブラウザに戻す
 
 
+@scene
+def columns(tab):
+    """ウォールの列。スマホ縦で 3、横持ちで 5、パソコンで 6。端の列が切れず、重ならない"""
+    cols, rows = COLUMNS[tab.view]
+    width, height = VIEWS[tab.view]
+    wall = '.hall[data-layout=wall] '
+    for name, args in (('3D', ()), ('平面', ('--disable-3d-apis',))):
+        tab.start(args)
+        page = tab.page
+        tab.go('record'); tab.rest(1)
+        chip = page.locator('.cover-chip').get_by_label('案内を閉じる')
+        if chip.is_visible(): chip.click()
+        page.keyboard.press('3'); tab.rest(1.6)
+        slider = page.locator(wall + 'input[type=range]')
+        top, foot = max(page.locator(wall).bounding_box()['y'], page.locator('.top').bounding_box()['height']), page.locator(wall + '.now').bounding_box()['y']
+        if name == '3D':
+            # 指した 1 枚が選ばれるので、列と段の数だけ指して回る
+            got = []
+            for i in range(cols * rows):
+                page.mouse.move(width * (i // rows + 0.5) / cols, top + (foot - top) * (i % rows + 0.55) / rows); tab.rest(0.45); got.append(int(slider.input_value()))
+            tab.check(got == list(range(cols * rows)), f'{name} のウォール: {cols} 列 {rows} 段が、画面の幅に等しく並ぶ', str(got))
+            page.mouse.move(2, 2)
+        for book in (0, 40, 111):
+            slider.fill(str(book)); page.evaluate('document.activeElement.blur()'); tab.shot(f'{name}-wall-{book}', 1.6)
+            if name == '3D': continue
+            boxes = page.locator(wall + '.flat-jacket').evaluate_all("(all) => all.map((el) => { const box = el.getBoundingClientRect(); return [box.left, box.top, box.right, box.bottom]; })")
+            sign = page.locator(wall + '.hall-name').bounding_box()
+            middles = {round((left + right) / 2 / (width / cols) - 0.5, 1) for left, _, right, _ in boxes}
+            clash = [(a, b) for k, a in enumerate(boxes + [[sign['x'], sign['y'], sign['x'] + 90, sign['y'] + 20]]) for b in boxes[:k] if a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]]
+            tab.check(middles == set(range(cols)) and len(boxes) <= cols * rows and not clash, f'{name}のウォール: {cols} 列が重ならずに並ぶ（{book + 1} 冊目）', f'{sorted(middles)} {len(boxes)} 枚 {clash}')
+            tab.check(all(left >= 0 and right <= width and over >= top - 1 and under <= foot + 1 for left, over, right, under in boxes), f'{name}のウォール: ジャケットが画面と区画からはみ出さない（{book + 1} 冊目）', f'{top}〜{foot} {boxes}')
+        if tab.view == 'phone':  # 低い画面でも 3 列のままで、見出しに掛からない
+            page.set_viewport_size({'width': 360, 'height': 640}); page.keyboard.press('3'); slider.fill('0'); page.evaluate('document.activeElement.blur()'); tab.shot(f'{name}-wall-short', 1.6)
+            under = page.locator(wall + '.hall-name').evaluate('(el) => el.getBoundingClientRect().bottom')
+            if name == '平面':
+                tops = page.locator(wall + '.flat-jacket').evaluate_all('(all) => all.map((el) => el.getBoundingClientRect()).map(({ left, top }) => [Math.round(left / 60), top])')
+                tab.check(len({left for left, _ in tops}) == 3 and min(over for _, over in tops) >= under, '平面のウォール: 低い画面でも 3 列で、見出しに掛からない', f'{under} {tops}')
+                tab.tools(); tab.rest(0.3)
+                on = page.locator('.tools').evaluate("(el) => { const box = el.getBoundingClientRect(), jacket = document.querySelector('.hall[data-layout=wall] .flat-jacket').getBoundingClientRect(); return [box.bottom - jacket.top, !!document.elementFromPoint(jacket.left + 20, Math.min(box.bottom, jacket.bottom) - 3).closest('.tools')]; }")
+                tab.check(on[0] > 6 and on[1], '平面のウォール: 開いた絞り込みの上に、選んだジャケットが出てこない', str(on)); tab.tools(False)
+        if tab.view == 'wide':  # iPhone の横持ちの切り欠き。端の列が隠れない
+            tab.context.new_cdp_session(page).send('Emulation.setSafeAreaInsetsOverride', {'insets': {'left': 59, 'right': 59, 'bottom': 21}})
+            page.set_viewport_size({'width': 852, 'height': 393}); page.keyboard.press('3'); slider.fill('0'); page.evaluate('document.activeElement.blur()'); tab.shot(f'{name}-wall-notch', 1.6)
+            if name == '平面':
+                sides = page.locator(wall + '.flat-jacket').evaluate_all('(all) => all.map((el) => el.getBoundingClientRect()).map(({ left, right }) => [left, right])')
+                tab.check(len(sides) in (4, 5) and min(left for left, _ in sides) >= 59 and max(right for _, right in sides) <= 852 - 59, '平面のウォール: 切り欠きのある画面では、その内側に 4〜5 列が収まる', str(sides))
+    tab.start()
+
+
 def flips(tab, name):
-    """クレートの束を、縦に引いてめくる。束の上の縦の指だけが本を動かし、ほかの指はすべてページのもの"""
+    """クレートの指。束の上の縦の動きは本をめくり、どこからでも横に払えば隣の箱へ移り、束の外の縦の動きはページのもの"""
     page, crate = tab.page, '.hall[data-layout=crate] '
     width, height = VIEWS[tab.view]
     slider = page.locator(crate + 'input[type=range]')
@@ -1298,6 +1349,11 @@ def flips(tab, name):
         moved, rang = is_[0] - was[0], is_[4] - was[4]
         ok = low <= moved <= high and is_[1:3] == was[1:3] and (is_[3] != was[3]) == bool(moved) and 1 <= rang <= abs(moved) + 1 if moved else low <= 0 <= high and is_[1:4] == was[1:4] and rang == 0
         tab.check(ok, f'{name}: {what}と {want} 枚', f'{was} → {is_}')
+    def slid(what, want, dx, dy, start=middle, **how):
+        """横に払って、箱がいくつ動いたかを見る。want が 0 なら何も変わらない。どちらでも、めくる音はせず、ページは動かず、何も押されない"""
+        box, was = box_at(page), state(); swipe(tab, start, dx, dy, **how); tab.rest(1.2); is_ = state()
+        ok = box_at(page) - box == want and (is_[1], is_[4]) == (was[1], was[4]) and (want or is_ == was) and page.locator('body[data-mode=shelf]').count() == 1
+        tab.check(ok, f'{name}: {what}と、箱が {want} 動く', f'{box} → {box_at(page)}、{was} → {is_}')
     turned('手前へ短く払う', 1, 0, 36, steps=4)
     turned('奥へ短く払う', -1, 0, -36, steps=4)
     reach = min(180, (foot - hall['y']) * 0.7)
@@ -1323,18 +1379,34 @@ def flips(tab, name):
     tab.rest(1); tab.check((now(), roll()) == (45, stay), f'{name}: 短く 5 回続けて払うと 5 枚', f'{now()}、{stay} → {roll()}')
     at_crate(); swipe(tab, top, 0, reach, **fast); page.touchscreen.tap(*middle); tab.rest(1)
     tab.check(page.locator('body[data-mode=shelf]').count() == 1 and now() > 40, f'{name}: 滑っている束を止めた指では、盤がのらない', str(now()))
-    # 横の指では、何も動かない。押したことにもならない
+    # 横に払うと、隣の箱へ。左へ払えば右隣、右へ払えば左隣。1 回で 1 箱、先頭と末尾で止まる
     at_crate()
     across = width * 0.45
-    turned('短く左へ払う', 0, -30, 0, steps=3)
-    turned('短く右へ払う', 0, 30, 0, steps=3)
-    turned('長く速く左へ払う', 0, -across, 4, (width * 0.7, y), **fast)
-    turned('長く速く右へ払う', 0, across, 4, (width * 0.3, y), **fast)
-    turned('束の上から左へ払う', 0, -width * 0.4, 0)
-    turned('端から端までゆっくり払う', 0, -width * 0.8, 10, (width * 0.9, y), steps=20, pace=0.02)
-    turned('横に近い斜めに払う', 0, -90, 80)
-    turned('書名の上を左へ払う', 0, -120, 0, (width * 0.4, box_of('.title-box')['y'] + 30))
-    tab.check(page.locator('body[data-mode=shelf]').count() == 1, f'{name}: 払った指の下にあった物は押されない')
+    slid('先頭の箱を右へ払う', 0, across, 4, (width * 0.3, y))
+    for what, dx, dy, x, how in (('軽く', 40, 0, 0, {'steps': 4}), ('長く速く', across, 4, 0.2, fast), ('束の上から', width * 0.4, 0, 0, {}), ('端から端までゆっくり', width * 0.8, 10, 0.4, {'steps': 20, 'pace': 0.02}), ('横に近い斜めに', 100, 85, 0, {}), ('画面の端から', width * 0.3, 0, 0.48, {})):
+        slid(f'{what}左へ払う', 1, -dx, dy, (width * (0.5 + x), y), **how)
+        slid(f'{what}右へ払う', -1, dx, -dy, (width * (0.5 - x), y), **how)
+    over = (width * 0.6, box_of('.hall-name')['y'] + 16)
+    slid('絵の上の端を左へ払う', 1, -across, 3, over); slid('絵の上の端を右へ払う', -1, across, -3, (width * 0.4, over[1]))
+    slid('ゆっくり少しだけ左へ動かす', 0, -32, 0, steps=8, pace=0.08)
+    slid('左へ払いかけて戻す', 0, -across * 0.6, 0, then=(across * 0.6, 0))
+    slid('書名の上を左へ払う', 0, -120, 0, (width * 0.4, box_of('.title-box')['y'] + 30))
+    tab.check(now() == 40, f'{name}: 箱を行き来しても、見ていた本のまま', str(now()))
+    # 向きは動き始めで決まり、離すまで替わらない
+    slid('左へ払ってから下へ曲げる', 1, -across * 0.6, 0, then=(0, 90)); slid('右へ払ってから上へ曲げる', -1, across * 0.6, 0, then=(0, -90))
+    turned('手前へ引いてから左へ曲げる', (1, 2), 0, 66, then=(-across, 0)); turned('奥へ押してから右へ曲げる', (-2, -1), 0, -66, then=(across, 0))
+    # 指を置いているあいだ、箱が付いてくる
+    trail, pitch = [], page.locator(crate + '.flat-row').evaluate('(el) => el.clientWidth') if name == '平面' else float(page.locator('.crates').evaluate("(el) => el.style.getPropertyValue('--pitch')")[:-2])
+    def follow():
+        trail.append(page.locator(crate + '.flat-row').evaluate('(el) => el.style.translate') if name == '平面' else page.screenshot(clip={'x': 0, 'y': y - 40, 'width': width, 'height': 80}))
+        if len(trail) == 5: page.screenshot(path=SHOTS / f'{tab.view}-{name}-slide.jpg', type='jpeg', quality=88)
+    swipe(tab, middle, -pitch * 0.7, 0, steps=6, pace=0.04, during=follow); tab.rest(1.2)
+    tab.check(len(set(trail)) >= 5 and box_at(page) == 1, f'{name}: 横に動かしているあいだ、箱が指に付いてくる', f'{len(set(trail))} とおり')
+    page.locator('.crates button').last.evaluate('(el) => el.click()'); tab.rest(1.2)
+    end = box_at(page)
+    slid('末尾の箱を左へ払う', 0, -across, 4, (width * 0.7, y)); slid('末尾の箱を右へ払う', -1, across, 4, (width * 0.3, y))
+    tab.check(end == page.locator('.crates button').count() - 1, f'{name}: 末尾の箱まで見た', str(end))
+    page.locator('.crates').get_by_text('すべて').evaluate('(el) => el.click()'); tab.rest(1.2)
 
     # 束の外の縦の指は、ページのもの。どこから始めても、選んでいる本は変わらない
     name_box, strip, chosen = box_of('.hall-name'), page.locator('.crates').bounding_box(), page.locator('.crates [aria-pressed=true]').bounding_box()
@@ -1379,7 +1451,7 @@ def flips(tab, name):
     tab.check(now() == was + 1, f'{name}: 矢印キーで 1 枚進む', f'{was} → {now()}')
     page.locator('.crates').get_by_text('すべて').evaluate("(el) => el.nextSibling.click()"); tab.rest(1)
     tab.check(front() != 'すべて' and now() == 0, f'{name}: 札を押すと、箱が替わる', front())
-    turned('替えた箱を左へ払う', 0, -100, 0)
+    slid('替えた箱を左へ払う', 1, -100, 0); slid('その箱を右へ払う', -1, 100, 0)
     turned('替えた箱で手前へ短く払う', 1, 0, 36, steps=4)
     box_ = front()
     if name == '3D':
@@ -1587,6 +1659,11 @@ def crates(tab):
     sent = [url for url in tab.asked if 'ci.nii.ac.jp' in url]
     tab.check(len(sent) == 2 and all(quote('架空の庭') in url or 'BA00000491' in url for url in sent), '分類を聞くのは、棚を決めきれない 1 冊だけ', str(sent))
     tab.shot('crates-few', 1)
+    if tab.touch:
+        spot, trail = (VIEWS[tab.view][0] / 2, VIEWS[tab.view][1] * 0.4), []
+        for dx in (120, -120, -120, -120, -120, 120): swipe(tab, spot, dx, 0); tab.rest(1); trail.append(box_at(page))
+        tab.check(trail == [0, 1, 2, 3, 3, 2], '横に払うと、並んでいる箱のあいだだけを動く', str(trail))
+        page.locator('.crates').get_by_text('すべて').evaluate('(el) => el.click()'); tab.rest(0.8)
     # 箱が少ないときは輪にせず、両端で止まる
     page.keyboard.press('Shift+ArrowLeft'); tab.rest(0.6)
     tab.check(front() == ['すべて'], '左の端より先へは行かない', str(front()))

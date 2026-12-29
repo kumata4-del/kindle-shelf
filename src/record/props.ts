@@ -290,7 +290,7 @@ void main() {
   let rows = 0;
   return {
     group,
-    place(k: number, n: number, pan: number, spot: { x: number; y: number; k: number }) {
+    place(k: number, n: number, pan: number, gap: number, spot: { x: number; y: number; k: number }) {
       if (k && n !== rows) {
         rows = n;
         // いちばん上は、最上段を照らすためだけの 1 枚
@@ -299,7 +299,7 @@ void main() {
         mesh.instanceMatrix.needsUpdate = true;
       }
       roomUniforms.uGallery.value.set(wallY(n - 1, n) - HALF, WALL.gapY, n, k);
-      roomUniforms.uPan.value.set(pan, WALL.gapX);
+      roomUniforms.uPan.value.set(pan, gap);
       const top = wallY(0, n) + HALF + 1.6;
       beam.visible = spot.k * k > 0;
       beam.position.set(spot.x, top, WALL.z + 0.9);
@@ -430,7 +430,7 @@ void main() {
 /** 什器の置き方。flow〜ring は、その魅せ方を描くとき 1、ほかは 0 */
 export interface Placing {
   flow: number; crate: number; wall: number; ring: number;
-  pan: number; turn: number; rows: number;
+  pan: number; gap: number; turn: number; rows: number;
   spot: { x: number; y: number; k: number };
   aisle: Aisle;
 }
@@ -444,12 +444,12 @@ export function createProps({ scene, renderer }: { scene: Scene; renderer: WebGL
   return {
     group,
     setTheme(name: ThemeName) { bulbs.setTheme(name); }, // 配色は roomUniforms.uLight に従う
-    place({ flow, crate, wall, ring, pan, turn, rows, spot, aisle }: Placing) {
+    place({ flow, crate, wall, ring, pan, gap, turn, rows, spot, aisle }: Placing) {
       crates.group.visible = crate > 0;
       ledges.group.visible = wall > 0;
       tube.group.visible = ring > 0;
       crates.place(crate, aisle);
-      ledges.place(wall, rows, pan, spot);
+      ledges.place(wall, rows, pan, gap, spot);
       tube.place(ring, turn);
       bulbs.place(flow);
       roomUniforms.uPixel.value = (2 * TAN) / renderer.getDrawingBufferSize(buffer).y;

@@ -4,7 +4,7 @@ import { Group, Quaternion, Sphere, Vector3, type Frustum, type Object3D, type R
 import type { ModeId } from '../core/prefs.ts';
 import type { Item } from '../core/types.ts';
 import type { Covers } from './covers.ts';
-import { AISLE, dimOf, layoutOf, mod, ringed, standing, type Pose } from './layouts.ts';
+import { AISLE, dimOf, layoutOf, mod, ringed, standing, type Grid, type Pose } from './layouts.ts';
 import { createJacket, type Jacket } from './jacket.ts';
 import type { Aisle } from './props.ts';
 
@@ -34,8 +34,7 @@ export function createShelf(name: ModeId, { scene, covers, idle }: { scene: Scen
 
   const live = new Map<number, Placed>(); // key → ジャケット
   const form = layoutOf(name), crated = name === 'crate';
-  let rows = 1; // ウォールの段数。ほかは 1
-  let cols = 0; // ウォールで画面に入る列数（小数）
+  let rows = 1, cols = 1, gap = 1, dist = 1; // ウォールの段と列の数、列の間隔、カメラまでの距離。ほかは 1
   let racks: Rack[] = [{ name: '', items: [], at: 0, pos: 0, slot: 0 }]; // クレートの箱。ほかの魅せ方では now 番目だけを並べる
   let now = 0;
   let view = racks[0].items;
@@ -70,7 +69,7 @@ export function createShelf(name: ModeId, { scene, covers, idle }: { scene: Scen
   }
   /** 本 i の、いまの姿勢を o に書く */
   function poseAt(o: Pose, i: number, pos: number): Pose {
-    form.pose(o, Math.floor(i / rows) - pos, i % rows, rows);
+    form.pose(o, Math.floor(i / rows) - pos, i % rows, rows, gap);
     return o;
   }
   /** 左右の箱の本 i の姿勢。箱と一緒に横へ動く */
@@ -101,9 +100,10 @@ export function createShelf(name: ModeId, { scene, covers, idle }: { scene: Scen
   }
   const probe = spot(), ball = new Sphere(new Vector3(), 1.9); // 対角の半分 1.42 より広めに取り、写る前に刷り始める
   function place(j: Placed, pos: number, aisle: Lane): void {
-    j.now.hide = false;
+    const d = Math.floor(j.index / rows) - pos;
+    j.now.hide = name === 'wall' && Math.abs(d) > cols / 2 + 0.49; // 棚が止まれば画面の外の列。横持ちの iPhone でだけ、切り欠きの脇に写る
     const o = poseAt(j.now, j.index, pos);
-    form.react(o, Math.floor(j.index / rows) - pos, j.hover, j.focus);
+    form.react(o, d, j.hover, j.focus, dist);
     o.position.x += shift;
     if (crated) o.shade *= 1 - SIDE_SHADE * dimOf(racks[now].slot, aisle);
   }
@@ -123,9 +123,9 @@ export function createShelf(name: ModeId, { scene, covers, idle }: { scene: Scen
       for (const j of [...live.values()]) drop(j);
       shelf.dirty = true;
     },
-    setGrid(r: number, c: number) {
-      rows = r;
-      cols = c;
+    setGrid(grid: Grid, far: number) {
+      ({ rows, cols, gap } = grid);
+      dist = far;
       shelf.dirty = true;
     },
     /** 画面から遠ざかった区画のジャケットを、ほかの区画へ譲る */

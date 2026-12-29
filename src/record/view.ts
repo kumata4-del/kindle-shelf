@@ -149,7 +149,7 @@ export class RecordView {
         const at = this.sections.find((section) => section.id === id)!;
         return {
           onIndex: (index) => this.setIndex(index, at),
-          onBox: (step, exact) => this.slideBox(step, exact),
+          onBox: (step, exact) => this.slideBox(step, exact, exact),
           onAisle: (from, pitch) => this.placeTabs(from, pitch),
           onPlayRequest: (index) => this.start(index, at),
           onFlip: () => this.rustle(),
@@ -394,13 +394,13 @@ export class RecordView {
     this.showTabs();
     this.render();
   }
-  /** クレートで step 個となりの箱へ。exact=その箱そのものを押した */
-  private slideBox(step: number, exact = false): void {
+  /** クレートで step 個となりの箱へ。exact=その箱そのものを押した、round=輪なら端から反対の端へ回り込む（払ったときは、端で止まる） */
+  private slideBox(step: number, exact = false, round = true): void {
     if (this.mode !== 'shelf') return;
     const at = (key: BoxKey) => this.boxes.findIndex((box) => box.key === key);
     const beside = () => {
       const n = this.boxes.length, i = Math.max(0, at(this.box)) + step;
-      return this.boxes[ringed(n) ? mod(i, n) : clamp(i, 0, n - 1)].key;
+      return this.boxes[round && ringed(n) ? mod(i, n) : clamp(i, 0, n - 1)].key;
     };
     let key = beside(); // 押した箱。箱が増減すると番号がずれる
     if (this.stale) { // レコードが戻る途中。ジャンルの変更を、箱の中身に先に反映する
@@ -698,9 +698,12 @@ export class RecordView {
   private bar = 0;
   private extent = '';
   private frames(): Focus {
+    const style = getComputedStyle(this.el), safe = (side: string) => parseFloat(style.getPropertyValue(`--safe-${side}`)) || 0;
     const frame = (section: Section): Rect => {
-      const { left, top, width } = section.el.getBoundingClientRect(), inset = section === this.sections[0] ? this.bar : 0;
-      return { x: left - this.el.getBoundingClientRect().left, y: inset, w: width, h: Math.max(80, section.caption.getBoundingClientRect().top - top - inset) };
+      const { left, top, width } = section.el.getBoundingClientRect();
+      const wall = section.id === 'wall', inset = section === this.sections[0] ? this.bar : wall ? 12 : 0; // ウォールは、低い画面でも、見出しが左上のジャケットに掛からないように
+      const [before, after] = wall ? [safe('left'), safe('right')] : [0, 0]; // 端の列が、横持ちの iPhone の切り欠きに隠れないように
+      return { x: left - this.el.getBoundingClientRect().left + before, y: inset, w: width - before - after, h: Math.max(80, section.caption.getBoundingClientRect().top - top - inset) };
     };
     const deck = this.deckArea.getBoundingClientRect(), slot = this.slot.getBoundingClientRect();
     return {
