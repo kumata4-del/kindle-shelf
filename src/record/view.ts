@@ -9,7 +9,7 @@ import { createBgm, SCORES, type Bgm } from './bgm.ts';
 import { crates, type BoxKey, type Crate } from './crates.ts';
 import { DECKS } from './decks/index.ts';
 import { FlatStage } from './flat.ts';
-import { mod, type Rect } from './layouts.ts';
+import { apart, mod, ringed, type Rect } from './layouts.ts';
 import { count, pressed, Section, tap } from './section.ts';
 import { numberOf } from './shared.ts';
 import { createSound, type CueName } from './sound.ts';
@@ -54,6 +54,8 @@ export class RecordView {
   private boxes: Crate[] = [];
   /** クレートで見ている箱。クレートの中だけの選択で、ほかの区画の絞り込みは変えない */
   private box: BoxKey = query.genre;
+  /** 本人が選んだ箱。検索に合う本が無くて隠れているあいだは、box が「すべて」になる */
+  private picked: BoxKey = query.genre;
   /** いまの並びを作ったときの、全体のジャンルの絞り込み */
   private filter: BoxKey = query.genre;
   /** クレートで離れた箱の、そのとき見ていた本 */
@@ -219,7 +221,8 @@ export class RecordView {
     this.all = all;
     if (this.mode === 'deck') {
       const now = store.get(this.now.view[this.now.index]?.id ?? ''), moved = JSON.stringify(query) !== this.asked;
-      const key = this.now === this.crate ? this.boxNext() : query.genre;
+      if (moved && now && this.now === this.crate && all.includes(now)) this.picked = this.box; // のせた盤が条件に残るなら、盤を出した箱のまま
+      const key = this.now === this.crate ? this.boxFor(all, moved) : query.genre;
       if (!now || (moved && !(all.includes(now) && (key === 'all' || key === now.genre)))) this.eject(); // 本棚ごと入れ替わったか、書斎で変えた条件から外れた
       else if (!moved) {
         // 盤をのせているあいだは並びを変えず、書名や表紙の手直しだけを映す
@@ -301,10 +304,14 @@ export class RecordView {
   // ---------- 棚
   private item(): Item | null { return this.now.item; }
   /** 全体のジャンルの絞り込みが変わったら、クレートもその箱へ移る。変わっていなければ、見ていた箱のまま */
-  private boxNext(): BoxKey { return query.genre === this.filter ? this.box : query.genre; }
+  private boxFor(all: Item[], moved: boolean): BoxKey {
+    const next = query.genre !== this.filter ? query.genre : moved ? this.picked : this.box; // 条件を変えていないのに、見ている箱を動かさない
+    // 空になって消えた箱なら「すべて」へ。上の帯で選んだジャンルに 1 冊も無いときは、ほかの区画と同じく、その案内を出す
+    return next === query.genre || all.some(({ genre }) => genre === next) ? next : 'all';
+  }
   private list(section: Section): Item[] {
     const key = section === this.crate ? this.box : this.filter;
-    return this.boxes.find((box) => box.key === key)!.items;
+    return this.boxes.find((box) => box.key === key)?.items ?? [];
   }
   /** 条件に合わせて並べ直す。見ていた本が残っていれば、その本を選び続ける。start なら、どの棚も先頭から */
   private arrange(start = false): void {
@@ -312,14 +319,16 @@ export class RecordView {
     const asked = JSON.stringify(query), moved = asked !== this.asked;
     this.asked = asked;
     const keep = new Map(this.sections.map((section) => [section, start ? undefined : section.view[section.index]?.id]));
-    const box = this.boxNext();
-    if (start && box !== this.box) {
+    this.boxes = crates(this.all);
+    const box = this.boxFor(this.all, moved);
+    // 検索で隠れただけの箱は、選んだまま覚えておき、また現れたら戻る
+    if (query.genre !== this.filter || !store.items.some(({ genre }) => genre === this.picked)) this.picked = box;
+    if (start && query.genre !== this.filter && box !== this.box) {
       this.remember();
       keep.set(this.crate, this.spots.get(box)); // 箱ごとに、見ていた場所へ戻る
     } else if (start) this.spots.clear();
     this.box = box;
     this.filter = query.genre;
-    this.boxes = crates(this.all, box === 'none' || query.genre === 'none' || store.items.some(({ genre }) => genre === 'none'));
     for (const section of this.sections) {
       const list = this.list(section), at = find(list, keep.get(section));
       section.fill(list, at >= 0 ? at : start || moved ? 0 : section.index);
@@ -332,6 +341,7 @@ export class RecordView {
     const { id, view, index } = section;
     if (section !== this.crate) return this.stage.setView(id, [{ name: boxName(this.filter), items: view, at: index }], 0, index);
     const now = this.boxes.findIndex(({ key }) => key === this.box);
+    if (now < 0) return this.stage.setView(id, [{ name: boxName(this.box), items: [], at: 0 }], 0, 0);
     this.stage.setView(id, this.boxes.map(({ key, items }, i) => ({ name: boxName(key), items, at: i === now ? index : Math.max(0, find(items, this.spots.get(key))) })), now, index, way);
   }
   private remember(): void {
@@ -350,7 +360,6 @@ export class RecordView {
       const tab = tabs.children[i] as HTMLButtonElement;
       tab.textContent = key === 'all' ? 'すべて' : genreName(key).replaceAll('・', '・\u200b'); // 見えない空白は、横持ちの札の折り返し位置
       tab.title = `${count(items.length)} 冊`;
-      tab.disabled = !items.length && key !== this.box;
       pressed(tab, key === this.box);
     });
     this.placeTabs();
@@ -367,13 +376,16 @@ export class RecordView {
     if (pitch !== this.spread.pitch) this.crate.tabs.style.setProperty('--pitch', `${pitch.toFixed(1)}px`);
     this.spread = { at, pitch };
     const tabs = this.crate.tabs.children as HTMLCollectionOf<HTMLElement>, n = tabs.length;
-    for (let i = 0; i < n; i++) tabs[i].style.setProperty('--x', `${((mod(i - at + n / 2, n) - n / 2) * pitch).toFixed(1)}px`);
+    for (let i = 0; i < n; i++) tabs[i].style.setProperty('--x', `${(apart(at, i, n) * pitch).toFixed(1)}px`);
   }
   private choose(key: BoxKey, way = 0): void {
     if (key === this.box) return;
-    if (this.stale) this.arrange(); // レコードが戻る途中。別の箱へ移した本ではなく、この箱に残る本を覚える
+    if (this.stale) { // レコードが戻る途中。別の箱へ移した本ではなく、この箱に残る本を覚える
+      this.arrange();
+      if (!this.boxes.some((box) => box.key === key)) return; // 最後の 1 冊が移って、消えた箱
+    }
     this.remember();
-    this.box = key;
+    this.box = this.picked = key;
     this.now = this.crate;
     const list = this.list(this.crate);
     this.crate.fill(list, Math.max(0, find(list, this.spots.get(key)))); // 箱ごとに、見ていた場所へ戻る
@@ -381,18 +393,20 @@ export class RecordView {
     this.showTabs();
     this.render();
   }
-  /** クレートで step 個となりの箱へ。1 冊も無い箱は飛ばす。exact=その箱そのものを押した */
+  /** クレートで step 個となりの箱へ。exact=その箱そのものを押した */
   private slideBox(step: number, exact = false): void {
     if (this.mode !== 'shelf') return;
     const at = (key: BoxKey) => this.boxes.findIndex((box) => box.key === key);
-    const { key } = this.boxes[mod(at(this.box) + step, this.boxes.length)]; // 押した箱。未分類の箱が増減すると番号がずれる
-    if (this.stale) this.arrange(); // レコードが戻る途中。ジャンルの変更を、箱の中身に先に反映する
-    const now = at(this.box), n = this.boxes.length;
-    let i = exact ? at(key) : mod(now + step, n);
-    if (i < 0) return;
-    if (exact && !this.boxes[i].items.length) return toast(`「${boxName(this.boxes[i].key)}」に、今の条件に合う本はありません`);
-    while (!this.boxes[i].items.length && i !== now) i = mod(i + Math.sign(step), n);
-    this.choose(this.boxes[i].key, Math.sign(step));
+    const beside = () => {
+      const n = this.boxes.length, i = Math.max(0, at(this.box)) + step;
+      return this.boxes[ringed(n) ? mod(i, n) : clamp(i, 0, n - 1)].key;
+    };
+    let key = beside(); // 押した箱。箱が増減すると番号がずれる
+    if (this.stale) { // レコードが戻る途中。ジャンルの変更を、箱の中身に先に反映する
+      this.arrange();
+      if (!exact) key = beside();
+    }
+    if (at(key) >= 0) this.choose(key, Math.sign(step));
   }
   private setIndex(i: number, at = this.now): void {
     if (i === at.index || !at.view[i]) return;

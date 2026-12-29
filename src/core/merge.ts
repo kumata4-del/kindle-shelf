@@ -126,10 +126,15 @@ export function planMerge(current: Library, incoming: Arrival): Plan {
 }
 
 /** 書誌の空欄だけを埋める。埋まるものが無ければ undefined */
-function fill(known: Book, book: Book): Book | undefined {
+export function fill(known: Book, book: Partial<Book>): Book | undefined {
   const gaps: Partial<Book> = {};
-  if (!known.authors.length && book.authors.length) gaps.authors = book.authors;
-  if (known.genre === 'none' && book.genre !== 'none') gaps.genre = book.genre;
+  if (!known.authors.length && book.authors?.length) gaps.authors = book.authors;
+  if (known.genre === 'none' && book.genre && book.genre !== 'none') {
+    gaps.genre = book.genre;
+    if (!known.kinds?.length && !book.kinds) gaps.kinds = undefined; // 前の版の本。売り場の代わりに、その棚を使う
+  }
+  if (!known.kinds?.length && book.kinds?.length) gaps.kinds = book.kinds;
+  if (!known.ndc && book.ndc !== undefined && book.ndc !== known.ndc) gaps.ndc = book.ndc;
   for (const key of ['pages', 'added'] as const) if (!known[key] && book[key]) gaps[key] = book[key];
   for (const key of ['yomi', 'authorYomi'] as const) if (!known[key] && book[key]) gaps[key] = book[key];
   return Object.keys(gaps).length ? { ...known, ...gaps } : undefined;

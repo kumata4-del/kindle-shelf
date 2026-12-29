@@ -1,4 +1,4 @@
-import { coverState, onCovers, pauseCovers, retryCovers, useCovers, type CoverState } from '../cover/real.ts';
+import { classLeft, coverState, onCovers, pauseCovers, retryCovers, useCovers, type CoverState } from '../cover/real.ts';
 import { prefs, savePrefs } from '../core/prefs.ts';
 import { store } from '../core/store.ts';
 import { choices, h, icon } from './dom.ts';
@@ -64,7 +64,8 @@ export function coverSection(folder: HTMLElement): { el: HTMLElement; listen: ()
   const show = (state: CoverState) => {
     const { stage, total, found, missed, failed } = state;
     auto.select(prefs.covers ? 'on' : 'off');
-    const text = store.library !== 'mine' ? `${GUIDE}${FOLDER}。` : {
+    const vague = classLeft();
+    const text = store.library !== 'mine' ? `${GUIDE}${FOLDER}。` : (vague && stage === 'idle' ? `ジャンルを決めきれない ${count(vague)} 冊を、図書館の分類で調べています。` : '') + {
       run: `表紙を取得中です（${meter(state)}）。`,
       paused: `一時停止しています（${meter(state)}）。`,
       offline: `オフラインです（${meter(state)}）。つながると、続きから取得します。`,
@@ -91,7 +92,7 @@ export function coverSection(folder: HTMLElement): { el: HTMLElement; listen: ()
       auto, status,
       h('div', { class: 'row' }, pause, retry, folder),
       h('p', { class: 'hint' }, '画像のファイル名は、本の番号（ASIN か ISBN）にしておきます。すでに自分で選んだ表紙があっても、フォルダの画像に替わります。'),
-      h('p', { class: 'hint' }, '自動取得では、本の番号を Amazon の画像サーバーと Open Library へ送ります。番号で見つからない本は書名と著者名を CiNii Books へ、ページ数の分からない本は ISBN を openBD へ送ります。お気に入り・メモ・評価は送りません。')),
+      h('p', { class: 'hint' }, '自動取得では、本の番号を Amazon の画像サーバーと Open Library へ送ります。番号で見つからない本と、ジャンルを決めきれない本は、書名と著者名を CiNii Books へ、ページ数の分からない本は ISBN を openBD へ送ります。お気に入り・メモ・評価は送りません。')),
     listen,
     leave: () => off(),
   };

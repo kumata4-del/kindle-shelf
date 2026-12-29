@@ -8,6 +8,7 @@ import { select, NO_FILTER, toItem } from '../src/core/query.ts';
 import { splitLabel } from '../src/core/text.ts';
 import { GENRES, type Item } from '../src/core/types.ts';
 import { crates, dialMarks } from '../src/record/crates.ts';
+import { AISLE, apart, mod, standing } from '../src/record/layouts.ts';
 import { ARM_END, createKit, HEAD, LEAD_IN, PIVOT, REACH, RUN_OUT, SPINDLE, sPipe, TIP_DROP, type ThemeName } from '../src/record/decks/kit.ts';
 import { DECKS } from '../src/record/decks/index.ts';
 import { ARM_POINTS, createDisc, LABEL_R } from '../src/record/disc.ts';
@@ -26,12 +27,29 @@ test('最初の画面は 3D の棚。書斎を既定にしていた版の設定�
   assert.equal(check({ sound: false }).sound, false);
 });
 
-test('ジャンルの箱: 先頭は全部の本で、空の箱も残り、未分類は要るときだけ出る', () => {
-  const boxes = crates(items, false);
+test('ジャンルの箱: 先頭は全部の本で、1 冊も無いジャンルの箱は並ばない。本を移せば、その箱が現れる', () => {
+  const boxes = crates(items);
   assert.deepEqual(boxes.map(({ key }) => key), ['all', ...GENRES.map(({ id }) => id)]);
   assert.equal(boxes.slice(1).reduce((sum, box) => sum + box.items.length, 0), items.length);
   assert.ok(boxes.slice(1).every(({ key, items: list }) => list.every((item) => item.genre === key)));
-  assert.equal(crates([], true).length, GENRES.length + 2);
+  const keys = (list: Item[]) => crates(list).map(({ key }) => key);
+  const few = items.filter(({ genre }) => genre === 'novel' || genre === 'tech');
+  assert.deepEqual(keys(few), ['all', 'novel', 'tech']);
+  const moved = few.map((item, i) => (i ? item : { ...item, genre: 'sf' as const }));
+  assert.deepEqual(keys(moved), ['all', 'novel', 'sf', 'tech'], '本人がジャンルを変えた瞬間に、空だった箱が現れる');
+  assert.deepEqual(keys([{ ...few[0]!, genre: 'none' }]), ['all', 'none'], '未分類の箱も、本があるときだけ');
+  assert.deepEqual(keys([]), ['all'], '合う本が 1 冊も無くても、壊れない');
+});
+
+test('木箱の通路: 箱が多ければ輪につなぎ、少なければ 1 列に並べて、同じ箱を 2 か所に見せない', () => {
+  const places = (at: number, n: number) => Array.from({ length: AISLE.side * 2 + 1 }, (_, i) => at - AISLE.side + i).filter((slot) => standing(slot, n)).map((slot) => mod(slot, n));
+  for (let n = 1; n <= GENRES.length + 2; n++) for (let at = 0; at < n; at++) {
+    const seen = places(at, n);
+    assert.equal(new Set(seen).size, seen.length, `${n} 個の箱の ${at} 番目`);
+    assert.ok(seen.includes(at));
+  }
+  assert.deepEqual(places(0, 3), [0, 1, 2]);
+  assert.deepEqual([apart(0, 10, 11), apart(0, 2, 3), apart(2, 0, 3)], [-1, 2, -2], '輪なら近いほうへ回り、1 列なら端から端まで動く');
 });
 
 test('目盛り: 登録順は切りのよい番号、ほかは並びの区切り目に名前が付く', () => {

@@ -13,7 +13,7 @@ export interface Shot { w: number; h: number; max: number; at: Vector3; elevatio
 
 /** 木箱。half=外寸の半幅、floor=底板の上面、front/back=内側の z、lip=手前の板の高さ、side=奥の側板の高さ、z=いま見ている 1 枚の足元 */
 export const CRATE = { half: 1.2, floor: 0.08, front: 2.65, back: -3.0, lip: 0.46, side: 1.05, z: 0.7 };
-/** 木箱の並ぶ通路。箱は輪になってつながる。pitch=箱の間隔、side=中央の左右に置く箱の数（超横長の画面でも端が切れない数） */
+/** 木箱の並ぶ通路。pitch=箱の間隔、side=中央の左右に置く箱の数（超横長の画面でも端が切れない数） */
 export const AISLE = { pitch: CRATE.half * 2 + CRATE_GAP, side: 4 };
 /** 壁の棚。gapX/gapY=隣との間隔、base=最下段の中心の高さ、z=ジャケットの中心 */
 export const WALL = { gapX: 2.34, gapY: 2.5, base: 1.5, z: WALL_Z + 0.32 };
@@ -25,6 +25,12 @@ const smooth = (t: number) => t * t * (3 - 2 * t);
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
 const mix = (a: number, b: number, t: number) => a + (b - a) * t;
 export const mod = (n: number, m: number): number => ((n % m) + m) % m;
+/** 箱を輪につなぐか。少ないときに輪にすると、同じ箱が左右の両方に見えてしまうので、1 列に並べて両端で止める */
+export const ringed = (n: number): boolean => n > AISLE.side * 2;
+/** 通路の slot 番目に、箱が置いてあるか */
+export const standing = (slot: number, n: number): boolean => ringed(n) || (slot >= 0 && slot < n);
+/** at から見た、i 番目の箱までの箱の数。輪なら近いほう */
+export const apart = (at: number, i: number, n: number): number => (ringed(n) ? mod(i - at + n / 2, n) - n / 2 : i - at);
 /** 通路の slot 番目の箱が、陰に沈む度合い（0=中央 1=脇）。指した箱は少し明るい */
 export const dimOf = (slot: number, { at, lit, glow }: { at: number; lit: number | null; glow: number }): number => Math.min(1, Math.abs(slot - at)) * (slot === lit ? 1 - 0.55 * glow : 1);
 

@@ -1,14 +1,16 @@
 import { BRAND } from '../brand.ts';
-import { coverByIsbn, coverByNumber, findIsbn, pagesByIsbn, pagesByNcid } from '../core/lookup.ts';
+import { coverByIsbn, coverByNumber, findIsbn, findSeries, pagesByIsbn, recordByNcid, seriesTitle } from '../core/lookup.ts';
 import { prefs, savePrefs } from '../core/prefs.ts';
 import { store } from '../core/store.ts';
-import { toIsbn13 } from '../core/text.ts';
+import { seriesKey, toIsbn13 } from '../core/text.ts';
+import type { Book, Item } from '../core/types.ts';
 import { fitImage } from './image.ts';
 
 /*
  * 自分の本棚の表紙を、公開の画像から 1 冊ずつ集める。どの本を探してよいかは store.needsCover が決め、デモの本は決して通さない。
  *   番号で探す列   Amazon。画面に出ている本（wish）を先に、残りはお気に入り、棚の順に、間を空けて
  *   書名で調べる列 番号では無かった本と、番号の無い本。Open Library と CiNii Books を、1 冊ずつゆっくり
+ *   分類を調べる列 表紙が済んだあと。書名と売り場だけでは棚が決めきれない本（store.needsClass）の NDC を、CiNii Books で調べる
  * 見つからなかった本には印を付けて、次からは探さない。通信できなかった本には印を付けず、あとでまた探す。
  */
 
@@ -59,14 +61,25 @@ let trouble = 0;
 let nap = 0;
 let until = 0;
 let last = 0;
-/** 書名で調べたついでに分かったページ数。棚を並べ直す回数を減らすため、ためてから入れる */
-let pages = new Map<string, number>();
+/** 書名で調べて分かったページ数と NDC。棚を並べ直す回数を減らすため、ためてから入れる */
+let news = new Map<string, Pick<Partial<Book>, 'pages' | 'ndc'>>();
+const BATCH = 10;
+/** NDC を調べ終えた本と、通信できずに飛ばした本 */
+const classed = new Set<string>();
+const unheard = new Set<string>();
+/** NDC を通信できなかったときに休む長さと、休み終わる時刻。表紙の先とは別に数える */
+let hush = 0;
+let hushed = 0;
 const asked = new Set<string>();
 const listeners = new Set<(state: CoverState) => void>();
 
 const front = (set: Set<string>, ids: string[]) => new Set([...ids, ...set]);
 const wanted = (id: string) => store.needsCover(id) && !failed.has(id);
-const left = () => store.items.some(({ id }) => wanted(id));
+const seeking = () => store.items.some(({ id }) => wanted(id));
+const vague = (id: string) => store.needsClass(id) && !classed.has(id) && !unheard.has(id);
+const left = () => store.items.some(({ id }) => wanted(id) || vague(id));
+/** NDC をこれから調べる冊数 */
+export const classLeft = (): number => (active() ? store.items.filter(({ id }) => vague(id)).length : 0);
 const active = () => store.library === 'mine' && prefs.covers && !paused && !full && navigator.onLine !== false;
 const free = (id: string) => wanted(id) && !flying.has(id) && !slow.has(id) && id !== digging;
 const pick = (test: (id: string) => boolean) => (store.items.find(({ id, fav }) => fav && test(id)) ?? store.items.find(({ id }) => test(id)))?.id;
@@ -74,7 +87,7 @@ const numbered = (id: string) => !id.startsWith('T:');
 const quickable = (id: string) => numbered(id) && free(id);
 
 export function coverState(): CoverState {
-  const stage = store.library !== 'mine' || !prefs.covers ? 'off' : !left() ? 'idle' : full ? 'full' : paused ? 'paused'
+  const stage = store.library !== 'mine' || !prefs.covers ? 'off' : !seeking() ? 'idle' : full ? 'full' : paused ? 'paused'
     : navigator.onLine === false ? 'offline' : !turn ? 'other' : trouble >= PACE.trouble ? 'wait' : 'run';
   return { stage, ...store.coverCount, failed: failed.size };
 }
@@ -153,8 +166,12 @@ function pump(): void {
   if (digging || (probe && flying.size)) return;
   for (const id of slow) if (!wanted(id)) slow.delete(id); // 待つあいだに、本人が画像か装丁を選んだ
   const id = slow.values().next().value ?? pick((one) => !numbered(one) && free(one));
-  if (id) void dig(id);
-  else flush();
+  if (id) return void dig(id);
+  if (flying.size || seeking()) return; // 番号で見つからなければ、書名で調べる列に入ってくる
+  const next = pick(vague);
+  if (!next) return flush();
+  if (Date.now() < hushed) return soon(hushed - Date.now());
+  void classify(next);
 }
 
 /** 番号だけで探す。無ければ、書名で調べる列へ回す */
@@ -178,6 +195,7 @@ async function quick(id: string, hurry: boolean): Promise<void> {
 function stumble(id: string): void {
   tries.set(id, (tries.get(id) ?? 0) + 1);
   if (tries.get(id)! >= 3) failed.add(id);
+  // 続けて失敗したら、しばらく休む
   if (++trouble < PACE.trouble || Date.now() < until) return tell();
   nap = Math.min(PACE.longest, nap ? nap * 2 : PACE.nap);
   until = Date.now() + nap;
@@ -191,6 +209,12 @@ function recover(): void {
 function forgive(): void {
   failed.clear();
   tries.clear();
+  unheard.clear();
+  hush = hushed = 0;
+}
+function learn(id: string, one: Pick<Partial<Book>, 'pages' | 'ndc'>): void {
+  news.set(id, { ...news.get(id), ...one });
+  if (one.ndc !== undefined) classed.add(id);
 }
 
 /** 番号の違う版も含めて、書名から探す。どこかと通信できないまま見つからなければ、無かったことにはしない */
@@ -223,10 +247,10 @@ async function dig(id: string): Promise<void> {
       const isbns = (found?.isbns ?? []).filter((isbn) => isbn !== own).slice(0, 3);
       for (const isbn of isbns) cover ??= await ask(() => coverByNumber(isbn, signal));
       if (!cover && isbns[0]) cover = await byIsbn(isbns[0]);
-      if (found?.ncid && !item.pages) {
+      if (found?.ncid && (!item.pages || vague(id))) {
         await polite('cinii', signal);
-        const count = await ask(() => pagesByNcid(found.ncid, signal));
-        if (count) pages.set(id, count);
+        const record = await ask(() => recordByNcid(found.ncid, signal));
+        if (record?.pages || record?.ndc) learn(id, { ...(record.pages && { pages: record.pages }), ...(record.ndc && { ndc: record.ndc }) });
       }
     }
     if (heard && !flying.size && !pick(quickable)) recover();
@@ -239,7 +263,39 @@ async function dig(id: string): Promise<void> {
     }
   } catch { /* 途中で止めた。番が戻ったら、この本からやり直す */ } finally {
     digging = '';
-    if (pages.size >= 25) flush();
+    if (news.size >= BATCH) flush();
+    tell();
+    pump();
+  }
+}
+
+/** 図書館の分類を調べる。同じシリーズの本には、1 回で分かった番号をまとめて付ける。空文字は、調べても無かった印 */
+async function classify(id: string): Promise<void> {
+  const { signal } = turn!;
+  digging = id;
+  try {
+    const { title, authors, series } = store.get(id)!;
+    await polite('cinii', signal);
+    let ndc = '';
+    for (const ncid of (await findSeries(title, authors[0] ?? '', signal)).slice(0, 2)) {
+      if (ndc) break;
+      await polite('cinii', signal);
+      ndc = (await recordByNcid(ncid, signal))?.ndc ?? '';
+    }
+    hush = 0;
+    // 同じ言葉で聞くことになる本には、答えをそのまま付ける。「橋1」「橋2」のように聞く言葉が巻ごとに違うシリーズには、番号が分かったときだけ
+    const shares = (item: Item) => (seriesTitle(item.title) === seriesTitle(title) && item.authors[0] === authors[0])
+      || (ndc && item.series === series && seriesKey(item.title) === seriesKey(title));
+    for (const item of store.items) if (shares(item) && store.needsClass(item.id) && !classed.has(item.id)) learn(item.id, { ndc });
+  } catch {
+    if (!signal.aborted) {
+      unheard.add(id);
+      hush = Math.min(PACE.longest, hush ? hush * 2 : PACE.nap);
+      hushed = Date.now() + hush;
+    }
+  } finally {
+    digging = '';
+    if (news.size >= BATCH) flush();
     tell();
     pump();
   }
@@ -254,16 +310,16 @@ async function save(id: string, cover: Blob | null): Promise<void> {
   }
 }
 function flush(): void {
-  if (!pages.size) return;
-  store.fillPages(pages).catch(() => {}); // 無くても、標準の厚さで並ぶ
-  pages = new Map();
+  if (!news.size) return;
+  store.fillBooks(news).catch(() => {}); // 無くても、標準の厚さと、書名から選んだ棚で並ぶ
+  news = new Map();
 }
 /** ISBN の分かる本のページ数。100 冊ずつまとめて聞ける */
 async function countPages(signal: AbortSignal): Promise<void> {
   const ids = store.items.filter(({ id, pages: known }) => !known && !asked.has(id) && toIsbn13(id) === id && store.needsCover(id)).map(({ id }) => id);
   for (let i = 0; i < ids.length; i += 100) {
     const part = ids.slice(i, i + 100);
-    await store.fillPages(await pagesByIsbn(part, signal));
+    await store.fillBooks(new Map([...await pagesByIsbn(part, signal)].map(([id, pages]) => [id, { pages }])));
     for (const id of part) asked.add(id);
   }
 }
@@ -304,12 +360,14 @@ function wake(): void {
 
 /** はじめに 1 度だけ呼ぶ */
 export function startCovers(): void {
+  library = store.library;
   store.onChange(() => {
     if (store.library !== library) {
       library = store.library;
       turn?.abort();
       slow.clear();
-      pages.clear();
+      news.clear();
+      classed.clear();
       full = false;
       forgive();
     }
@@ -317,10 +375,14 @@ export function startCovers(): void {
   });
   addEventListener('offline', wake);
   addEventListener('online', () => {
-    trouble = nap = until = 0;
+    trouble = nap = until = hush = hushed = 0;
+    unheard.clear();
     wake();
   });
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) start(true); });
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) flush(); // このまま閉じられても、調べ直さずにすむように
+    else start(true);
+  });
   // 一時停止と設定は、どのタブで変えても全部のタブに効かせる
   addEventListener('storage', ({ key, newValue }) => {
     if (key === PAUSED) paused = newValue === '1';
@@ -336,7 +398,7 @@ export function pauseCovers(on: boolean): void {
   paused = on;
   if (!on) {
     full = false;
-    trouble = nap = until = 0; // 頼まれたら、休むのをやめてすぐ試す
+    trouble = nap = until = hush = hushed = 0; // 頼まれたら、休むのをやめてすぐ試す
   }
   try {
     localStorage.setItem(PAUSED, on ? '1' : '');

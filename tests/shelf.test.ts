@@ -105,7 +105,7 @@ test('openBD の書誌から、書名・著者・ページ数を読む', () => {
     summary: { isbn: '9784000000000', title: '架空の書誌', author: '架空太郎／著 仮名花子／訳', publisher: '架空書房', pubdate: '20200401' },
     onix: { DescriptiveDetail: { Extent: [{ ExtentType: '11', ExtentValue: '321', ExtentUnit: '03' }] } },
   }]);
-  assert.deepEqual(found, { source: 'openBD', title: '架空の書誌', authors: ['架空太郎', '仮名花子'], pages: 321, publisher: '架空書房', year: '2020', isbn: '9784000000000' });
+  assert.deepEqual(found, { source: 'openBD', title: '架空の書誌', authors: ['架空太郎', '仮名花子'], pages: 321, publisher: '架空書房', year: '2020', isbn: '9784000000000', ndc: '' });
   const authors = (author: string) => readOpenBd([{ summary: { title: '架空', author } }])[0]!.authors;
   assert.deepEqual(authors('架空,花子,1960- 仮名,太郎,1867-1916'), ['架空花子', '仮名太郎']);
   assert.deepEqual(authors('夢野架作／著'), ['夢野架作'], '名前の最後の字を、役割と取り違えない');
@@ -115,7 +115,7 @@ test('openBD の書誌から、書名・著者・ページ数を読む', () => {
 
 test('CiNii Books の書誌から読む。載っていないページ数は 0 にして、作らない', () => {
   const record = (extent?: string) => ({ '@graph': [{ 'dc:title': [{ '@value': '架空の書誌' }], 'dc:creator': '架空太郎著 ; 仮名花子訳', 'dc:publisher': ['架空書房'], 'dc:date': '2020.4', ...(extent && { 'dcterms:extent': extent }) }] });
-  assert.deepEqual(readCinii(record('378p'))[0], { source: 'CiNii Books', title: '架空の書誌', authors: ['架空太郎', '仮名花子'], pages: 378, publisher: '架空書房', year: '2020', isbn: '' });
+  assert.deepEqual(readCinii(record('378p'))[0], { source: 'CiNii Books', title: '架空の書誌', authors: ['架空太郎', '仮名花子'], pages: 378, publisher: '架空書房', year: '2020', isbn: '', ndc: '' });
   assert.equal(readCinii(record())[0]!.pages, 0);
   const people = (creator: string) => readCinii({ '@graph': [{ 'dc:title': '架空', 'dc:creator': creator }] })[0]!.authors;
   assert.deepEqual(people('久住架空原作 ; 谷口架空郎作画'), ['久住架空', '谷口架空郎']);

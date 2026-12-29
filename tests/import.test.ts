@@ -23,7 +23,7 @@ const apply = (library: Library, plan: ReturnType<typeof planMerge>): Library =>
 test('合成 Kindle.zip から、買った本だけを書名・著者・ジャンル・評価・既読つきで読む', async () => {
   const { books, notes } = await loadFiles([zip(8)]);
   assert.equal(books.length, 8);
-  assert.deepEqual(books[0], { id: 'B0TEST0000', title: '架空の本 0', authors: ['架空 太郎0'], authorYomi: 'カクウ タロウア', genre: 'mystery', pages: 0, added: Date.UTC(2020, 0, 1), seq: 0, rating: 4 }, '期限の切れた★5 ではなく、いまの★4');
+  assert.deepEqual(books[0], { id: 'B0TEST0000', title: '架空の本 0', authors: ['架空 太郎0'], authorYomi: 'カクウ タロウア', genre: 'mystery', kinds: ['Mystery, Thriller & Suspense'], pages: 0, added: Date.UTC(2020, 0, 1), seq: 0, rating: 4 }, '期限の切れた★5 ではなく、いまの★4');
   assert.deepEqual(books.slice(0, 4).map(({ genre }) => genre), ['mystery', 'business', 'life', 'sf']);
   assert.deepEqual(books.slice(0, 3).map(({ rating, status }) => [rating, status]), [[4, undefined], [undefined, 'done'], [undefined, undefined]]);
   assert.equal(notes.size, 0, '取り込んだ値を、本人の記録に混ぜない');
@@ -218,6 +218,13 @@ test('番号の違う同じ本の記録は、一緒に戻しても互いを消�
     assert.deepEqual([...after.notes.values()], [{ memo: '大事なメモ', fav: true, shelves: ['s1', 's2'] }]);
     assert.equal(plan.restored, library === known ? 1 : 0);
   }
+});
+
+test('ジャンルの無い一覧のあとに前の版のバックアップを戻すと、そのときの棚に入る', async () => {
+  const listed = apply(empty, planMerge(empty, await loadFiles([file('a.csv', 'ASIN,書名,著者\nB0TEST0001,架空の夏,架空 太郎')])));
+  const old = await makeBackup({ books: [{ id: 'B0TEST0001', title: '架空の夏', authors: ['架空 太郎'], seq: 0, genre: 'sf', pages: 0, added: 0 }], notes: new Map(), shelves: [] }, new Map());
+  const { books } = apply(listed, planMerge(listed, await loadFiles([file('old.json', old)])));
+  assert.deepEqual([listed.books, books].map(([book]) => toItem(book!).genre), ['none', 'sf']);
 });
 
 test('空欄を埋めたばかりの本に、著者の無い別のファイルが重なっても、埋めた著者は消えない', async () => {

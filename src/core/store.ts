@@ -2,7 +2,7 @@ import { BRAND } from '../brand.ts';
 import { makeBackup } from './backup.ts';
 import { Database, type Snapshot } from './db.ts';
 import { DEMO, demoLibrary } from './demo.ts';
-import { planMerge, type Arrival, type Library, type Plan } from './merge.ts';
+import { fill, planMerge, type Arrival, type Library, type Plan } from './merge.ts';
 import { toItem } from './query.ts';
 import { LoadError, WEB_COVER, type Book, type Item, type Note, type Shelf } from './types.ts';
 
@@ -402,8 +402,13 @@ export class Store {
     });
   }
 
-  /** 書誌のページ数の空欄を埋める。本人が入れたページ数は、そのまま勝つ */
-  fillPages(found: Map<string, number>): Promise<void> {
+  /** NDC を調べると、もっと合う棚が分かるかもしれない本か。本人が棚を選んだ本と、もう調べた本は調べない */
+  needsClass(id: string): boolean {
+    return this.library === 'mine' && this.byId.get(id)?.unsure === true;
+  }
+
+  /** 書誌の空欄（ページ数と NDC）を埋める。本人が入れたページ数と、本人が選んだ棚は、そのまま勝つ */
+  fillBooks(found: Map<string, Pick<Partial<Book>, 'pages' | 'ndc'>>): Promise<void> {
     return this.line(async () => {
       if (this.library !== 'mine' || !found.size) return;
       const put = (books: Book[]) => {
@@ -413,12 +418,12 @@ export class Store {
         }
       };
       if (!this.db) {
-        const books = [...found].flatMap(([id, pages]) => (this.books.get(id)?.pages === 0 ? [{ ...this.books.get(id)!, pages }] : []));
+        const books = [...found].flatMap(([id, news]) => (this.books.has(id) && fill(this.books.get(id)!, news)) || []);
         put(books);
         this.emit({ ids: books.map(({ id }) => id) });
         return;
       }
-      const { value, rev } = await this.db.pages(found);
+      const { value, rev } = await this.db.fill(found);
       await this.settle(rev, () => put(value), value.map(({ id }) => id));
     });
   }

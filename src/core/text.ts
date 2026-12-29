@@ -30,6 +30,8 @@ export const cleanTitle = (text: string): string => text.replace(EDITION, '').re
 
 /** 書名の後ろの「(文庫名)」や巻の説明を落とす。図書館の書誌に当てるときと、同じシリーズかを見るときに使う */
 export const searchTitle = (title: string): string => title.normalize('NFKC').replace(/[([【].*?[)\]】]/g, ' ').replace(/\s+/g, ' ').trim() || title;
+/** 同じシリーズの巻をまとめるための、巻数を落とした書名 */
+export const seriesKey = (title: string): string => bare(searchTitle(title)).replace(/(?:第?\d+[巻話]?|[上中下]巻?)$/, '');
 
 const LABEL = /文庫|新書|選書|叢書|携書|メチエ|ライブラリー|クラシックス|ブックス|バックス|ノンフィクション|コミックス|books?\b|出版|書房|書店|単行本/i;
 /** 「書名 (◯◯文庫) (上)」を、書名とレーベル（文庫・新書の名前）に分ける。レーベルが無ければ空文字 */

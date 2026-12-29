@@ -100,11 +100,13 @@ export function readRows(rows: Row[]): Incoming {
     }
     if (books.has(id)) continue;
     volumes.set(id, volume);
+    const kinds = [row.genre ?? []].flat().flatMap((name) => textOf(name).split(/[,/>;、]/)).map((name) => name.trim()).filter(Boolean);
     books.set(id, {
       id,
       title,
       authors,
-      genre: pickGenre([row.genre ?? []].flat().flatMap((name) => textOf(name).split(/[,/>;、]/)), title),
+      genre: pickGenre(kinds, title),
+      kinds,
       pages: Math.min(9999, Math.round(numberOf(row.pages))),
       added: parseDate(textOf(row.added)),
       seq: books.size,

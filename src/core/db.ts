@@ -1,5 +1,5 @@
 import type { Book, Note, Shelf } from './types.ts';
-import { planMerge, type Arrival, type Library, type Plan } from './merge.ts';
+import { fill, planMerge, type Arrival, type Library, type Plan } from './merge.ts';
 
 /*
  * 1 つの本棚 = 1 つの IndexedDB。書誌（books）と利用者の記録（notes）を別の表に分けてあるので、
@@ -171,12 +171,12 @@ export class Database {
     });
   }
 
-  /** 書誌のページ数の空欄を埋める。埋まった本を返す */
-  pages(found: Map<string, number>) {
+  /** 書誌の空欄を埋める。埋まった本を返す */
+  fill(found: Map<string, Partial<Book>>) {
     return this.write(['books'], async (tx) => {
       const table = tx.objectStore('books');
       const books = await Promise.all([...found.keys()].map((id) => ask<Book | undefined>(table.get(id))));
-      const filled = books.flatMap((book) => (book && !book.pages ? [{ ...book, pages: found.get(book.id)! }] : []));
+      const filled = books.flatMap((book) => (book && fill(book, found.get(book.id)!)) ?? []);
       for (const book of filled) table.put(book);
       return filled;
     });

@@ -4,7 +4,7 @@ import { Group, Quaternion, Sphere, Vector3, type Frustum, type Object3D, type R
 import type { ModeId } from '../core/prefs.ts';
 import type { Item } from '../core/types.ts';
 import type { Covers } from './covers.ts';
-import { AISLE, dimOf, layoutOf, mod, type Pose } from './layouts.ts';
+import { AISLE, dimOf, layoutOf, mod, ringed, standing, type Pose } from './layouts.ts';
 import { createJacket, type Jacket } from './jacket.ts';
 import type { Aisle } from './props.ts';
 
@@ -16,7 +16,7 @@ const SPAN = 1e6; // 棚の番号と本の番号を 1 つの数にまとめる�
 
 /** ジャンルの箱。at=その箱で見ていた本 */
 export interface Box { name: string; items: Item[]; at: number }
-interface Rack { items: Item[]; at: number; pos: number; slot: number }
+interface Rack { name: string; items: Item[]; at: number; pos: number; slot: number }
 /** 棚に並べたジャケット。key は棚の番号 × SPAN + 本の番号 */
 export interface Placed extends Jacket { key: number; rack: number; index: number; hover: number; focus: number; now: Pose }
 /** 木箱の通路に、棚の側で要る分を足したもの。goal=いま見ている箱 */
@@ -36,7 +36,7 @@ export function createShelf(name: ModeId, { scene, covers, idle }: { scene: Scen
   const form = layoutOf(name), crated = name === 'crate';
   let rows = 1; // ウォールの段数。ほかは 1
   let cols = 0; // ウォールで画面に入る列数（小数）
-  let racks: Rack[] = [{ items: [], at: 0, pos: 0, slot: 0 }]; // クレートの箱。ほかの魅せ方では now 番目だけを並べる
+  let racks: Rack[] = [{ name: '', items: [], at: 0, pos: 0, slot: 0 }]; // クレートの箱。ほかの魅せ方では now 番目だけを並べる
   let now = 0;
   let view = racks[0].items;
   let shift = 0; // いま見ている箱の、画面の中央からのずれ
@@ -87,7 +87,7 @@ export function createShelf(name: ModeId, { scene, covers, idle }: { scene: Scen
     const mid = Math.round(aisle.at), [before, after] = form.reach(0);
     for (let slot = mid - AISLE.side; slot <= mid + AISLE.side; slot++) {
       const r = mod(slot, racks.length), rack = racks[r];
-      if (r === now) continue;
+      if (r === now || !standing(slot, racks.length)) continue;
       rack.slot = slot;
       // 離れたときの場所から、止まるはずだった 1 枚へ落ち着かせる
       if (rack.pos !== rack.at) { rack.pos = Math.abs(rack.at - rack.pos) < 0.002 ? rack.at : rack.pos + (rack.at - rack.pos) * (1 - Math.exp(-dt * 8.5)); moving = true; }
@@ -113,9 +113,9 @@ export function createShelf(name: ModeId, { scene, covers, idle }: { scene: Scen
     /** 箱と、いま見ている箱の番号。前にもあった本のジャケットは、刷ったものをそのまま使う */
     setView(next: Box[], current: number) {
       const before = racks;
-      racks = next.map(({ items, at }, i) => {
-        const pos = before[i]?.pos ?? at;
-        return { items, at, pos: Math.abs(pos - at) < 3 ? pos : at, slot: before[i]?.slot ?? 0 };
+      racks = next.map(({ name, items, at }) => {
+        const old = before.find((rack) => rack.name === name), pos = old?.pos ?? at; // 箱が増減すると番号がずれるので、名前で探す
+        return { name, items, at, pos: Math.abs(pos - at) < 3 ? pos : at, slot: old?.slot ?? 0 };
       });
       now = current;
       view = racks[now].items;
@@ -156,7 +156,7 @@ export function createShelf(name: ModeId, { scene, covers, idle }: { scene: Scen
       if (crated) {
         racks[now].pos = pos;
         // 箱は輪になっているので、行き先の箱が反対側に見えていることもある。近いほうに本を入れる
-        racks[now].slot = aisle.goal - racks.length * Math.round((aisle.goal - aisle.at) / racks.length);
+        racks[now].slot = aisle.goal - (ringed(racks.length) ? racks.length * Math.round((aisle.goal - aisle.at) / racks.length) : 0);
         shift = (racks[now].slot - aisle.at) * AISLE.pitch;
       }
       const need = new Set<number>();

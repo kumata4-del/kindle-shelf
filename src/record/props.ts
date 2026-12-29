@@ -6,7 +6,7 @@ import {
 } from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { CASE, FONT, FOV, LAMP, ROOM_GLSL, WALL_Z, roomUniforms } from './shared.ts';
-import { AISLE, CRATE, RING, WALL, dimOf, mod, wallY } from './layouts.ts';
+import { AISLE, CRATE, RING, WALL, dimOf, mod, ringed, standing, wallY } from './layouts.ts';
 import type { ThemeName } from './decks/kit.ts';
 import { hash } from '../core/text.ts';
 
@@ -221,20 +221,25 @@ function createCrates() {
   return {
     group,
     place(k: number, aisle: Aisle) {
-      roomUniforms.uCrate.value.set(CRATE.half, CRATE.front + T, CRATE.back - T, k);
+      const count = aisle.names.length;
+      roomUniforms.uCrate.value.set(CRATE.half, CRATE.front + T, CRATE.back - T, count ? k : 0);
       if (!k) return;
-      const mid = Math.round(aisle.at);
+      const mid = Math.round(aisle.at), ends = [-AISLE.side, AISLE.side];
       for (let slot = mid - AISLE.side; slot <= mid + AISLE.side; slot++) {
         const i = mod(slot, n), x = (slot - aisle.at) * AISLE.pitch, card = cards[i]; // 通路を進んでも、札を書き直すのは新しく現れた箱だけ
+        const on = card.mesh.visible = standing(slot, count);
         o.position.x = x;
+        o.scale.setScalar(+on);
         o.updateMatrix();
         boxes.setMatrixAt(i, o.matrix);
+        if (!on) continue;
         dim.array[i] = card.mesh.material.uniforms.uDim.value = dimOf(slot, aisle);
         card.set(aisle.names[mod(slot, aisle.names.length)]);
         card.mesh.position.set(x, CRATE.lip / 2, CRATE.front + T + 0.006);
       }
       boxes.instanceMatrix.needsUpdate = dim.needsUpdate = true;
-      roomUniforms.uAisle.value.set((mid - aisle.at) * AISLE.pitch, AISLE.side);
+      if (!ringed(count)) [ends[0], ends[1]] = [Math.max(ends[0], -mid), Math.min(ends[1], count - 1 - mid)];
+      roomUniforms.uAisle.value.set((mid - aisle.at) * AISLE.pitch, ends[0], ends[1]);
     },
   };
 }

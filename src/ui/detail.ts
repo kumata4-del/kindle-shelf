@@ -146,6 +146,7 @@ export function openDetail(id: string): void {
         }[result.state]);
         return;
       }
+      if (result.ndc && text === words(item)) void attempt(store.fillBooks(new Map([[id, { ndc: result.ndc }]]))); // 別の本を調べた結果で、この本の棚を決めない
       found.replaceChildren(
         ...(result.covers.length ? [h('div', { class: 'found-covers' }, ...result.covers.map((blob) => {
           const image = h('img', { alt: '見つかった表紙', height: 132 });

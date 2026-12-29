@@ -3,7 +3,7 @@ import { Box3, Color, Frustum, Matrix4, PerspectiveCamera, Raycaster, Vector2, V
 import type { ModeId } from '../core/prefs.ts';
 import type { Item } from '../core/types.ts';
 import type { Covers } from './covers.ts';
-import { AISLE, CRATE, RING, WALL, layoutOf, mod, wallRows, wallShot, wallY, type Rect } from './layouts.ts';
+import { AISLE, CRATE, RING, WALL, apart, layoutOf, mod, ringed, standing, wallRows, wallShot, wallY, type Rect } from './layouts.ts';
 import { FOV } from './shared.ts';
 import { createShelf, type Box, type Lane, type Placed } from './shelf.ts';
 
@@ -192,6 +192,7 @@ export function createHall(name: ModeId, canvas: HTMLCanvasElement, studio: Stud
     const mid = Math.round(aisle.at);
     let best = 0, near = Infinity;
     for (let slot = mid - AISLE.side; slot <= mid + AISLE.side; slot++) {
+      if (!standing(slot, aisle.names.length)) continue;
       const x = (slot - aisle.at) * AISLE.pitch;
       box.min.set(x - CRATE.half, 0, CRATE.back);
       box.max.set(x + CRATE.half, CRATE.side, CRATE.front);
@@ -379,19 +380,18 @@ export function createHall(name: ModeId, canvas: HTMLCanvasElement, studio: Stud
     /** 箱と、いま見ている箱の番号、その中の本の番号。箱が替わればクレートの通路が動く。way=動く向き（1=右 -1=左 0=近いほう） */
     setView(boxes: Box[], now: number, i: number, way: number): void {
       const was = items[index]?.id;
-      const n = boxes.length, old = aisle.names.length;
-      if (n !== old) { // 未分類の箱が増減しても、ほかの箱の番号は同じ
-        const turns = aisle.goal - mod(aisle.goal, old);
-        aisle.goal -= turns;
-        aisle.at -= turns;
-        if (aisle.goal >= n && (way > 0 || !now)) { aisle.goal--; aisle.at--; } // 見ていた未分類の箱が消えると、その場所が先頭の箱になる。1 つ手前から滑り込ませる
-      }
-      const from = Math.round(aisle.at), d = mod(now - from, n);
-      aisle.names = boxes.map((b) => b.name);
-      // 同じ箱が輪の両側にある。押した・払った向きがあればそちらへ、無ければ近いほうへ
-      if (reducedMotion || !crated || out || !hall.near) { aisle.goal = now; park(); }
-      else aisle.goal = way ? aisle.goal + way * mod((now - aisle.goal) * way, n) : from + (d > n / 2 ? d - n : d);
       items = boxes[now].items;
+      const n = boxes.length, old = aisle.names, names = items.length ? boxes.map((b) => b.name) : []; // 合う本が無ければ、箱も置かない
+      const same = names.length === old.length && names.every((label, k) => label === old[k]), seat = old.indexOf(boxes[now].name);
+      aisle.names = names;
+      if (reducedMotion || !crated || out || !hall.near || seat < 0) { aisle.goal = now; park(); }
+      else if (!same) { // 箱が増減して番号がずれた。次に見る箱が、いまある場所から滑り出す
+        aisle.at = now - apart(aisle.at, seat, old.length);
+        aisle.goal = now;
+        aisle.lit = null;
+      } else if (!ringed(n)) aisle.goal = now;
+      // 同じ箱が輪の両側にある。押した・払った向きがあればそちらへ、無ければ近いほうへ
+      else aisle.goal = way ? aisle.goal + way * mod((now - aisle.goal) * way, n) : Math.round(aisle.at) + apart(Math.round(aisle.at), now, n);
       index = clamp(i, 0, last());
       setHover(null);
       aisle.on = false;

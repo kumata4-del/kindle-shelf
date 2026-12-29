@@ -1,6 +1,7 @@
 import type { Book, GenreId, Item, Note, Shelf, Status } from './types.ts';
 import { GENRES, genreName } from './types.ts';
-import { bare, fold, hash, searchTitle } from './text.ts';
+import { judgeBook } from './genres.ts';
+import { bare, fold, hash, seriesKey } from './text.ts';
 
 /** 「小暮 灯」を「小暮灯」でも探せるよう、行の中の空白を消す */
 const haystack = (text: string): string => fold(text).replace(/[^\S\n]+/g, '');
@@ -35,18 +36,20 @@ export function toItem(book: Book, note: Note = {}): Item {
   const title = note.title || book.title;
   const authors = note.authors ?? book.authors;
   const author = authors.join('、');
-  const genre = note.genre ?? book.genre;
+  const judged = judgeBook(book);
+  const genre = note.genre ?? judged.genre;
   // 読みは、書名や著者名を直した本には使わない
   const yomi = note.title ? undefined : book.yomi;
   const authorYomi = note.authors ? undefined : book.authorYomi;
   const memo = note.memo ?? '';
-  const series = hash(bare(searchTitle(book.title)).replace(/(?:第?\d+[巻話]?|[上中下]巻?)$/, '') + bare(book.authors[0] ?? ''));
+  const series = hash(seriesKey(book.title) + bare(book.authors[0] ?? ''));
   return {
     id: book.id,
     title,
     authors,
     author,
     genre,
+    unsure: !judged.sure && note.genre === undefined && book.ndc === undefined,
     pages: note.pages ?? book.pages,
     pagesByHand: Boolean(note.pages),
     added: book.added,

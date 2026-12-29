@@ -1,15 +1,14 @@
-import type { SortId } from '../core/query.ts';
-import { GENRES, statusName, type GenreId, type Item } from '../core/types.ts';
+import { GENRE_ORDER, type SortId } from '../core/query.ts';
+import { statusName, type GenreId, type Item } from '../core/types.ts';
 
 export type BoxKey = GenreId | 'all';
 export interface Crate { key: BoxKey; items: Item[] }
 
-/** ジャンルごとの箱に分ける。先頭は全部の本。1 冊も無い箱も残し、未分類の箱は要るとき（unsorted）だけ足す */
-export function crates(all: Item[], unsorted: boolean): Crate[] {
-  const keys: GenreId[] = GENRES.map(({ id }) => id);
-  if (unsorted) keys.push('none');
-  return [{ key: 'all', items: all }, ...keys.map((key) => ({ key, items: all.filter((item) => item.genre === key) }))];
-}
+/** ジャンルごとの箱に分ける。先頭は全部の本で、1 冊も無いジャンルの箱は並べない */
+export const crates = (all: Item[]): Crate[] => [
+  { key: 'all', items: all },
+  ...GENRE_ORDER.map((key) => ({ key, items: all.filter((item) => item.genre === key) })).filter(({ items }) => items.length),
+];
 
 const ROWS = [['あ', 'お'], ['か', 'こ'], ['さ', 'そ'], ['た', 'と'], ['な', 'の'], ['は', 'ほ'], ['ま', 'も'], ['や', 'よ'], ['ら', 'ろ'], ['わ', 'ん']];
 

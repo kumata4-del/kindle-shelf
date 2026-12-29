@@ -169,7 +169,8 @@ export async function readKindle(files: ZipFile[], onProgress?: (done: number, t
     book.title ||= '書名の記録がない本';
     book.authors = authors;
     if (yomi) book.authorYomi = yomi;
-    book.genre = pickGenre((genres.get(book.id) ?? []).map(([name]) => name!), book.title);
+    book.kinds = (genres.get(book.id) ?? []).map(([name]) => name!);
+    book.genre = pickGenre(book.kinds, book.title);
     const rating = ratingOf(tags.get(book.id) ?? []);
     const done = (marks.get(book.id) ?? []).some(([mark]) => /^(?:yes|true|1|y)$/i.test(mark!));
     if (rating) book.rating = rating;

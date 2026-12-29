@@ -52,6 +52,8 @@ function readBook(value: any, seq: number): Book[] {
     title,
     authors: names(value.authors),
     genre: isGenre(value.genre) ? value.genre : 'none',
+    ...(Array.isArray(value.kinds) && { kinds: names(value.kinds) }),
+    ...(typeof value.ndc === 'string' && /^[\d.]{0,12}$/.test(value.ndc) && { ndc: value.ndc }),
     pages: count(value.pages, 9999),
     added: count(value.added, 4102444800000),
     seq,

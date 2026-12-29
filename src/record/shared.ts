@@ -39,7 +39,7 @@ export const roomUniforms = {
   uSpot: { value: new Vector4(0, 0, 0, 0) }, // 選んだジャケットに当てる灯り: xy=中心
   uRing: { value: new Vector4(0, 1, 0, 0) }, // リング: 中心の z, ジャケットまでの半径, 回転角
   uCrate: { value: new Vector4(1, 1, 0, 0) }, // クレート: 半幅, 手前の z, 奥の z
-  uAisle: { value: new Vector2(0, 1) }, // 木箱の並び: いちばん近い箱の x, その左右に続く箱の数
+  uAisle: { value: new Vector3(0, -1, 1) }, // 木箱の並び: いちばん近い箱の x, そこから左端と右端の箱までの数
   uBulb: { value: 0 }, // 壁付けの真空管
   uPixel: { value: 0.0006 }, // 1 画素が張る角度。遠くの細い線を画素より細くしないため
 };
@@ -54,7 +54,8 @@ export const ROOM_GLSL = /* glsl */ `
 uniform vec3 uWall, uFloorNear, uFloorFar, uGlow, uAmb;
 uniform float uAmbK, uMirror, uLight;
 uniform vec4 uDeck, uGallery, uSpot, uRing, uCrate;
-uniform vec2 uPan, uAisle;
+uniform vec2 uPan;
+uniform vec3 uAisle;
 uniform float uPixel, uBulb;
 float sq(float x) { return x * x; } // pow() は負の数に使えない
 const float WALL_Z = ${WALL_Z.toFixed(2)};
@@ -147,7 +148,7 @@ vec3 platter(vec3 col, vec3 p) {
 float crateShade(vec3 p) {
   float pitch = uCrate.x * 2. + CRATE_GAP;
   p.x -= uAisle.x;
-  vec2 d = vec2(p.x - pitch * clamp(floor(p.x / pitch + .5), -uAisle.y, uAisle.y), p.z - (uCrate.y + uCrate.z) * .5);
+  vec2 d = vec2(p.x - pitch * clamp(floor(p.x / pitch + .5), uAisle.y, uAisle.z), p.z - (uCrate.y + uCrate.z) * .5);
   d = max(abs(d) - vec2(uCrate.x, (uCrate.y - uCrate.z) * .5), 0.);
   return 1. - uCrate.w * .82 * exp(-length(d) * 3.4);
 }

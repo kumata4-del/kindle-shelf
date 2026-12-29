@@ -1,10 +1,11 @@
-"""実 Chrome での通し検証。docs/ をそのまま配り、共有ロックを取って 1 画角ずつ動かす。
+"""実 Chrome での通し検証。docs/ の写しを配り、共有ロックを取って 1 画角ずつ動かす。
 
   python -X utf8 tests/browser.py                全部（撮った画面は work/shots/）
   python -X utf8 tests/browser.py pc study data   画角と場面を選ぶ
 """
 import base64, contextlib, functools, http.server, io, json, msvcrt, os, re, shutil, sys, threading, time, traceback, zipfile
 from pathlib import Path
+from urllib.parse import quote
 from playwright.sync_api import sync_playwright
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -50,8 +51,9 @@ class Quiet(http.server.SimpleHTTPRequestHandler):
 
 
 # --- 合成の Kindle.zip。値はすべて架空
-def kindle_zip(numbers, stream=False):
-    asin, title = (lambda n: f'B0TEST{n:04}'), (lambda n: f'架空の本 {n}')
+def kindle_zip(numbers, stream=False, shelf=()):
+    """shelf は、番号の順の (書名, 売り場の名前)。無ければ「架空の本 n」と、5 つの売り場"""
+    asin, title = (lambda n: f'B0TEST{n:04}'), (lambda n: shelf[n][0] if shelf else f'架空の本 {n}')
     genres = ['Mystery, Thriller & Suspense', 'Business & Economics', '料理・グルメ', 'Science Fiction & Fantasy', 'Comics & Graphic Novels']
     index = lambda name: f'Kindle.UnifiedLibraryIndex/datasets/Kindle.UnifiedLibraryIndex.{name}/Kindle.UnifiedLibraryIndex.{name}.csv'
     entries = [(f'Digital.Content.Ownership/Digital.Content.Ownership.{n}.json', json.dumps({
@@ -60,7 +62,7 @@ def kindle_zip(numbers, stream=False):
     entries.insert(len(entries) // 2, ('Kindle.Devices/Frustration Free Setup Credentials.csv', ('ssid,password\n' + SECRET + '\n') * 9))
     entries += [
         (index('CustomerAuthorNameRelationship'), 'Product Name,ASIN,Author Name\r\n' + '\r\n'.join(f'{title(n)},{asin(n)},架空 太郎{n % 7}' for n in numbers)),
-        (index('CustomerGenres'), 'Product Name,ASIN,Genre\n' + '\n'.join(f'{title(n)},{asin(n)},"{genres[n % 5]}"' for n in numbers)),
+        (index('CustomerGenres'), 'Product Name,ASIN,Genre\n' + '\n'.join(f'{title(n)},{asin(n)},"{shelf[n][1] if shelf else genres[n % 5]}"' for n in numbers)),
     ]
     out = io.BytesIO()
 
@@ -81,6 +83,8 @@ def kindle_zip(numbers, stream=False):
 PIXEL = base64.b64decode('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7')
 def outside(url, cover):
     if 'api.openbd.jp' in url: return 'application/json', b'[null]'
+    if '/ncid/BA00000491' in url: return 'application/json', json.dumps({'@graph': [{'dc:title': [{'@value': '架空の庭'}], 'dc:subject': ['NDC9:491.6']}]}).encode()
+    if quote('架空の庭') in url: return 'application/json', json.dumps({'@graph': [{'items': [{'@id': 'https://ci.nii.ac.jp/ncid/BA00000491', 'title': '架空の庭'}]}]}).encode()
     if '/ncid/' in url: return 'application/json', json.dumps({'@graph': [{'dc:title': [{'@value': '架空の書誌'}], 'dc:creator': '架空太郎著', 'dc:publisher': ['架空書房'], 'dc:date': '2020', 'dcterms:extent': '321p', 'dcterms:hasPart': [{'@id': 'urn:isbn:9784000000000'}]}]}).encode()
     if 'ci.nii.ac.jp' in url:
         if '%E8%A6%8B%E3%81%A4%E3%81%8B%E3%82%89%E3%81%AA%E3%81%84' in url: return 'application/json', json.dumps({'@graph': [{'items': []}]}).encode()
@@ -273,7 +277,7 @@ class Tab:
 
 FLOW = '.hall[data-layout=flow] '
 SCENES = {}
-OWN = {'data', 'lookup', 'covers', 'many'}  # 自分の本棚を開くか、再検索を押す場面。ほかは外部通信 0 件
+OWN = {'data', 'lookup', 'covers', 'crates', 'many'}  # 自分の本棚を開くか、再検索を押す場面。ほかは外部通信 0 件
 def scene(run):
     SCENES[run.__name__] = run
     return run
@@ -1383,12 +1387,86 @@ def covers(tab):
     tab.rest(0.5); tab.cover = None
 
 
+@scene
+def crates(tab):
+    """ジャンルの箱。空の箱は並ばず、本を移すと現れる。棚を決めきれない本は、図書館の分類で直る"""
+    page, crate = tab.page, '.hall[data-layout=crate] '
+    fiction, social = '文学・フィクション', '政治・哲学・社会科学'
+    shelf = [(f'架空の夏 {n}', 'ミステリー') for n in range(6)] + [(f'図解 架空の病理学 {n}', 'マンガ・ラノベ') for n in range(5)] + [('架空の庭', fiction)] + [(f'架空の星 {n} (ハヤカワブンコエスエフ)', fiction) for n in range(7)]
+    names = lambda: [text.replace('\u200b', '') for text in page.locator('.crates button').all_text_contents()]
+    front = lambda: page.locator('.crates [aria-pressed=true]').all_text_contents()
+    pos = lambda: page.locator(crate + '.pos').text_content()
+    guides = lambda: page.locator('.none-here:visible').count()
+    def at_crate():
+        page.evaluate('document.activeElement.blur()'); page.keyboard.press('2'); tab.rest(1.6) # 検索の欄にいるままでは、2 の字が入る
+    def become(want):
+        """盤が棚へ戻り終えると、並べ直される"""
+        for _ in range(80):
+            if names() == want: return True
+            tab.rest(0.1)
+        return False
+    tab.cover = real_covers(page, 1)[0] # 表紙がすぐ見つかれば、分類の番が早く来る
+    raw, _ = kindle_zip(range(len(shelf)), shelf=shelf)
+    tab.drop([('Kindle.zip', raw)]); tab.toast(f'新着 {len(shelf)} 冊を追加')
+    tab.go('record'); page.wait_for_selector('.halls'); at_crate()
+    tab.until(page, "[...document.querySelectorAll('.crates button')].some((el) => el.title === '6 冊' && el.textContent.startsWith('科学'))")
+    tab.check(names() == ['すべて', 'ミステリー', 'SF・ファンタジー', '科学・数学'], '本のあるジャンルの箱だけが並び、図書館の分類で 1 冊が科学へ移る', str(names()))
+    sent = [url for url in tab.asked if 'ci.nii.ac.jp' in url]
+    tab.check(len(sent) == 2 and all(quote('架空の庭') in url or 'BA00000491' in url for url in sent), '分類を聞くのは、棚を決めきれない 1 冊だけ', str(sent))
+    tab.shot('crates-few', 1)
+    # 箱が少ないときは輪にせず、両端で止まる
+    page.keyboard.press('Shift+ArrowLeft'); tab.rest(0.6)
+    tab.check(front() == ['すべて'], '左の端より先へは行かない', str(front()))
+    for _ in range(5): page.keyboard.press('Shift+ArrowRight'); tab.rest(0.5)
+    tab.check(front()[0].startswith('科学') and pos().endswith('/ 6'), '右の端の箱で止まる', f'{front()} {pos()}')
+    tab.shot('crates-end', 1)
+    # 詳細の一覧には全部のジャンルがあり、空だったジャンルへ移すと、その箱が現れる
+    page.locator(crate + '.set').click(); page.wait_for_selector('body[data-mode=deck]'); tab.rest(2.5)
+    choice = page.locator('.liner select')
+    tab.check(choice.locator('option').count() == 11, '手で選ぶ一覧には、10 ジャンルと未分類がすべてある')
+    choice.select_option('life'); tab.toast('ジャンルを「暮らし・アート」にしました')
+    page.locator('.eject').click()
+    tab.check(become(['すべて', 'ミステリー', 'SF・ファンタジー', '科学・数学', '暮らし・アート']), '本を移すと、空だった箱が現れる', str(names()))
+    page.locator('.crates').get_by_text('暮らし').click(); tab.rest(1)
+    tab.check(pos().endswith('/ 1'), '現れた箱に、移した本が入っている', pos())
+    tab.shot('crates-moved', 0.6)
+    # その 1 冊も出ていくと、箱が消えて「すべて」に戻る
+    page.locator(crate + '.set').click(); page.wait_for_selector('body[data-mode=deck]'); tab.rest(2.5)
+    choice.select_option('mystery'); tab.toast('ジャンルを「ミステリー」にしました')
+    page.locator('.eject').click()
+    tab.check(become(['すべて', 'ミステリー', 'SF・ファンタジー', '科学・数学']) and front() == ['すべて'] and guides() == 0, '空になった箱は消え、「すべて」を見せる', f'{names()} {front()}')
+    # 検索で箱が減る。合う本が無ければ、箱を並べずに案内する
+    page.locator('.crates').get_by_text('科学').evaluate('(el) => el.click()'); tab.rest(1) # 横持ちでは、離れた箱の札は画面の外にある
+    search = page.locator('.search input')
+    search.fill('ハヤカワ'); tab.rest(1.2)
+    tab.check(names() == ['すべて', 'SF・ファンタジー'] and front() == ['すべて'] and pos() == '1 / 7', '検索に合う箱だけが残り、見ていた箱が隠れたら「すべて」を見せる', f'{names()} {front()} {pos()}')
+    at_crate(); tab.shot('crates-search', 0.6)
+    search.fill('どこにも無い書名'); tab.rest(0.8)
+    tab.check(guides() == 4 and names() == ['すべて'], '合う本が無ければ、4 つの区画のどれも案内を出す', f'{guides()} {names()}')
+    tab.shot('crates-none', 1)
+    search.fill(''); tab.rest(0.8)
+    tab.check(guides() == 0 and len(names()) == 4 and front()[0].startswith('科学'), '検索を消すと、箱が戻り、見ていた箱を開く', f'{names()} {front()}')
+    if not page.locator('.by-genre').is_visible(): tab.tools()
+    page.locator('.by-genre').select_option('business'); tab.tools(False); tab.rest(0.8)
+    tab.check(guides() == 4 and front() == [], '1 冊も無いジャンルを選んでも、案内を出す', f'{guides()} {front()}')
+    at_crate(); tab.shot('crates-empty-genre', 0.6)
+    page.locator('.crates').get_by_text('SF').click(); tab.rest(1)
+    tab.check(pos().endswith('/ 7'), '案内の出ているあいだも、ほかの箱へ移れる', pos())
+    page.locator(FLOW + '.none-here button').evaluate('(el) => el.click()'); tab.rest(0.8)
+    tab.check(guides() == 0, '「条件をすべて外す」で元に戻る')
+    page.locator('.top .data').click()
+    page.get_by_text('自分の本棚をすべて消す').click(); page.get_by_text('すべて消す', exact=True).click()
+    tab.until(page, "document.querySelector('.count').textContent.includes('112')")
+    at_crate(); tab.cover = None
+    tab.check(len(names()) == 11, 'デモでは 10 ジャンルの箱がそろう', str(names()))
+    tab.go('study')
+
+
 def main():
     words = sys.argv[1:]
     views = [word for word in words if word in VIEWS] or list(VIEWS)
     scenes = [word for word in words if word in SCENES] or list(SCENES)
-    site = ROOT / 'work' / 'site'  # 検証のあいだに作り直しても混ざらないよう、写しを配る
-    shutil.rmtree(site, ignore_errors=True)
+    site = ROOT / 'work' / f'site-{os.getpid()}'  # 検証のあいだに作り直したり、2 本目を始めたりしても混ざらないよう、自分だけの写しを配る
     shutil.copytree(ROOT / 'docs', site)
     server = Server(('127.0.0.1', 0), functools.partial(Quiet, directory=str(site)))
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -1418,6 +1496,7 @@ def main():
             finally:
                 tab.browser.close()
     server.shutdown()
+    shutil.rmtree(site, ignore_errors=True)
     sys.exit(bool(bad))
 
 

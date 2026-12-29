@@ -9,10 +9,11 @@ Object.assign(globalThis, { BroadcastChannel: undefined, indexedDB: new IDBFacto
 const { store } = await import('../src/core/store.ts');
 const { Database } = await import('../src/core/db.ts');
 const { loadFiles, coverId, splitCovers, filesFromDrop } = await import('../src/core/load.ts');
-const { coverState, onCovers, PACE, pauseCovers, retryCovers, startCovers, useCovers, wish } = await import('../src/cover/real.ts');
+const { classLeft, coverState, onCovers, PACE, pauseCovers, retryCovers, startCovers, useCovers, wish } = await import('../src/cover/real.ts');
 const { readPicture } = await import('../src/cover/image.ts');
 const { prefs } = await import('../src/core/prefs.ts');
 const { timeText } = await import('../src/core/text.ts');
+const { lookup } = await import('../src/core/lookup.ts');
 
 Object.assign(PACE, { gap: 1, cinii: 1, library: 1, nap: 30, longest: 60 });
 
@@ -35,7 +36,8 @@ globalThis.fetch = (async (url: string, { signal }: RequestInit) => {
 }) as typeof fetch;
 
 const asin = (n: number) => `B0COVER${String(n).padStart(3, '0')}`;
-const book = (id: string, more: Partial<Book> = {}): Book => ({ id, title: `架空の本 ${id}`, authors: ['架空 花子'], genre: 'novel', pages: 120, added: 0, seq: 0, ...more });
+/** ndc は、分類をもう調べた印。表紙のテストに、分類の照会を混ぜない */
+const book = (id: string, more: Partial<Book> = {}): Book => ({ id, title: `架空の本 ${id}`, authors: ['架空 花子'], genre: 'novel', ndc: '', pages: 120, added: 0, seq: 0, ...more });
 const load = (...books: Book[]) => store.import({ books: books.map((one, seq) => ({ ...one, seq })), notes: new Map(), shelves: [] });
 const settled = (stage = 'idle') => new Promise<void>((resolve) => {
   if (coverState().stage === stage) return resolve();
@@ -284,6 +286,134 @@ test('累計読書時間は、足し込まれ、差分の取り込みとバッ�
   await restore(saved.replace('"minutes":40', '"minutes":"たくさん"'));
   assert.equal(store.get(asin(1))?.minutes, 0, '数でない値は通さない');
   assert.deepEqual([0, 5, 60, 85].map(timeText), ['0 分', '5 分', '1 時間', '1 時間 25 分']);
+});
+
+// --- 図書館の分類（NDC）
+const plain = (id: string, title: string, more: Partial<Book> = {}) => book(id, { title, kinds: ['文学・フィクション'], ndc: undefined, ...more });
+const catalog = (ncid: string, title: string) => cinii({ '@id': `https://ci.nii.ac.jp/ncid/${ncid}`, title });
+const record = (ndc: string, more = {}) => Response.json({ '@graph': [{ 'dc:title': '架空の書誌', 'dc:subject': ['NDLC:KH1', `NDC9:${ndc}`], ...more }] });
+const library = () => asked.filter((url) => url.includes('ci.nii.ac.jp')).map((url) => decodeURIComponent(url));
+const genre = (id: string) => store.get(id)?.genre;
+
+test('棚を決めきれない本だけ、表紙のあとで NDC を調べて棚を直す。本人が選んだ棚は変えず、調べもしない', async () => {
+  answer = (url) => {
+    if (numberIn(url)) return new Response(jpeg('x'));
+    if (url.includes('/ncid/BA1.json')) return record('491.6');
+    if (url.includes('/ncid/BA2.json')) return record('210.4');
+    if (url.includes(encodeURIComponent('架空の庭'))) return catalog('BA1', '架空の庭 : 副題');
+    if (url.includes(encodeURIComponent('架空の橋'))) return catalog('BA2', '架空の橋');
+    return undefined;
+  };
+  pauseCovers(true);
+  await load(plain(asin(1), '架空の庭'), plain(asin(2), '架空の橋'), plain(asin(3), '架空の橋 2'), plain(asin(4), '架空の窓'),
+    plain(asin(5), '架空の星 (ハヤカワ文庫SF)'), plain(asin(6), '架空の帳簿', { kinds: ['ビジネス・経済'] }), plain(asin(7), '架空の坂'));
+  assert.deepEqual([1, 2, 3, 4, 5, 6, 7].map((n) => genre(asin(n))), ['novel', 'novel', 'novel', 'novel', 'sf', 'business', 'novel']);
+  await store.set(asin(7), { genre: 'comic', memo: '自分で選んだ棚' });
+  assert.equal(classLeft(), 0, '止めているあいだは調べない');
+  pauseCovers(false);
+  await until(() => genre(asin(1)) === 'science' && genre(asin(3)) === 'society', 'NDC で棚が直る');
+  assert.deepEqual([1, 2, 3, 4, 5, 6, 7].map((n) => genre(asin(n))), ['science', 'society', 'society', 'novel', 'sf', 'business', 'comic']);
+  assert.deepEqual([classLeft(), coverState().found], [0, 7]);
+  assert.ok(asked.findIndex((url) => url.includes('ci.nii')) >= 7, '表紙が先');
+  assert.equal(library().filter((url) => url.includes('架空の橋')).length, 1, '同じシリーズは 1 回だけ聞く');
+  assert.ok(!library().some((url) => /星|帳簿|坂|自分で/.test(url)), '決まっている本と、本人が選んだ本のことは送らない');
+
+  const before = asked.length;
+  await store.open('demo');
+  await store.open('mine');
+  await store.set(asin(4), { memo: '触っても調べ直さない' });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(asked.length, before, '分類の無かった本も、二度は聞かない');
+  // 本人が選んだ棚に NDC が届いても変わらない。選ぶのをやめれば、NDC の棚になる
+  await store.fillBooks(new Map([[asin(7), { ndc: '007.64' }]]));
+  assert.deepEqual([genre(asin(7)), store.get(asin(7))?.memo], ['comic', '自分で選んだ棚']);
+  await store.update(asin(7), ({ genre: _, ...note }) => note);
+  assert.equal(genre(asin(7)), 'tech');
+  const saved = JSON.parse(await store.backup());
+  assert.deepEqual([saved.books[0].kinds, saved.books[0].ndc, saved.books[3].ndc], [['文学・フィクション'], '491.6', '']);
+});
+
+test('分類のサイトにつながらなくても、棚はそのまま使え、無かったことにはしない。取得を切れば調べない', async () => {
+  answer = (url) => {
+    if (numberIn(url)) return new Response(jpeg('x'));
+    throw new TypeError('Failed to fetch');
+  };
+  await load(plain(asin(1), '架空の庭'), plain(asin(2), '架空の橋'));
+  await until(() => library().length >= 2 && classLeft() === 0, '1 冊に 1 回だけ試す');
+  assert.deepEqual([coverState(), genre(asin(1))], [{ stage: 'idle', total: 2, found: 2, missed: 0, failed: 0 }, 'novel'], '表紙の失敗には数えない');
+  assert.ok(store.needsClass(asin(1)), '次に開いたときに、また調べる');
+  await store.erase();
+  asked = [];
+  useCovers(false);
+  await load(plain(asin(3), '架空の窓'));
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.deepEqual([asked, classLeft()], [[], 0]);
+});
+
+test('分類を調べるのは、表紙が全部済んでから。分類のサイトだけが止まっても、表紙は待たせない', async () => {
+  let down = true;
+  answer = (url) => numberIn(url) ? new Response(jpeg('x')) : down ? new Response('', { status: 429 }) : url.includes('/ncid/') ? record('410') : catalog('BA1', new URL(url).searchParams.get('title')!);
+  Object.assign(PACE, { gap: 40, nap: 5, longest: 5 }); // 間隔を空けて、1 冊届いてから次を頼むまでのすきまを作る
+  await load(...[...'甲乙丙丁戊己庚'].map((name, n) => plain(asin(n), `架空の庭${name}`)));
+  await until(() => library().length >= 6, 'つながらなくても、間を空けて次の本を試す');
+  assert.ok(asked.findIndex((url) => url.includes('ci.nii')) > asked.findLastIndex((url) => numberIn(url)), '表紙が全部済んでから');
+  PACE.nap = PACE.longest = 60_000;
+  await until(() => library().length >= 7, '長く休みはじめる');
+  await store.import({ books: [book(asin(20))], notes: new Map(), shelves: [] });
+  await until(() => coverState().found === 8, '分類が休んでいるあいだも、新しい本の表紙は届く');
+  assert.equal(coverState().stage, 'idle');
+  // 再取得を頼まれたら、休むのをやめて、答えの無かった本をまた聞く
+  down = false;
+  Object.assign(PACE, { gap: 1, nap: 30, longest: 60 });
+  await retryCovers();
+  await until(() => [...'甲乙丙丁戊己庚'].every((_, n) => genre(asin(n)) === 'science'), 'つながれば、残りも直る');
+});
+
+test('分類は、同じシリーズの本だけに分ける。書名を直した本の番号を、よその本に付けない', async () => {
+  let first = true;
+  answer = (url) => {
+    if (numberIn(url)) return new Response(jpeg('x'));
+    if (url.includes('/ncid/')) return record(url.includes('BA1') ? '491.6' : '210.4');
+    if (url.includes(encodeURIComponent('架空の橋')) && first) return first = false, new Response('', { status: 500 });
+    if (url.includes(encodeURIComponent('架空の坂〈1〉'))) return catalog('BA2', '架空の坂〈1〉');
+    if (/title=([^&]+)/.exec(url)?.[1] === encodeURIComponent('架空の丘') || url.includes(encodeURIComponent('架空の岸'))) return catalog('BA1', url.includes(encodeURIComponent('丘')) ? '架空の丘' : '架空の岸');
+    return url.includes(encodeURIComponent('架空の庭')) ? catalog('BA1', '架空の庭') : url.includes(encodeURIComponent('架空の橋')) ? catalog('BA2', '架空の橋') : undefined;
+  };
+  pauseCovers(true);
+  await load(plain(asin(1), '書名の記録がない本', { authors: [] }), plain(asin(2), '書名の記録がない本', { authors: [] }), plain(asin(3), '架空の橋 1'), plain(asin(4), '架空の橋 2'), plain(asin(5), '架空の坂〈1〉'), plain(asin(6), '架空の坂〈2〉'),
+    plain(asin(7), '架空の丘2'), plain(asin(8), '架空の丘'), plain(asin(9), '架空の岸 1 はじまりの章'), plain(asin(10), '架空の岸 2 おわりの章'));
+  await store.set(asin(1), { title: '架空の庭' });
+  pauseCovers(false);
+  await until(() => classLeft() === 0 && genre(asin(1)) === 'science', '調べ終わる');
+  assert.deepEqual([1, 2, 3, 4, 5, 6].map((n) => genre(asin(n))), ['science', 'novel', 'society', 'society', 'society', 'society'], '1 巻で失敗しても、2 巻で分かれば両方に付く');
+  assert.deepEqual([7, 8, 9, 10].map((n) => genre(asin(n))), ['novel', 'science', 'science', 'science'], '「2」で見つからなくても、1 巻まで無かったことにはしない');
+  assert.deepEqual(['坂', '岸'].map((name) => library().filter((url) => url.includes(`架空の${name}`)).length), [1, 1], '巻数の書き方や副題が違っても、シリーズで 1 回だけ聞く');
+});
+
+test('「書誌を再検索」で書名だけが同じ別の著者の本しか無ければ、その分類は使わない', async () => {
+  const found = (creator: string) => Response.json({ '@graph': [{ '@id': 'https://ci.nii.ac.jp/ncid/BA1', 'dc:title': '架空の庭', 'dc:creator': creator, 'dc:subject': ['NDC9:159.4'] }] });
+  const ask = async (author: string) => {
+    const result = await lookup(asin(1), '架空の庭', author, new AbortController().signal);
+    return result.state === 'found' ? [result.candidates.length, result.ndc] : result.state;
+  };
+  answer = (url) => url.includes('/ncid/') ? found('別人 太郎') : url.includes('ci.nii') ? (url.includes('author=') ? undefined : catalog('BA1', '架空の庭')) : undefined;
+  assert.deepEqual([await ask('架空 花子'), await ask('')], [[1, ''], [1, '']]);
+  answer = (url) => url.includes('/ncid/') ? found('架空 花子') : url.includes('ci.nii') ? catalog('BA1', '架空の庭') : undefined;
+  assert.deepEqual(await ask('架空 花子'), [1, '159.4']);
+});
+
+test('前の版で保存した本も、開いただけで新しい決まりの棚に並ぶ。本人が選んだ棚は動かない', async () => {
+  useCovers(false);
+  const old = (n: number, title: string, was: Book['genre']) => { const { ndc: _, ...rest } = book(asin(n), { title, genre: was }); return rest as Book; };
+  await load(old(1, '架空オーヴァドライヴ (ハヤカワブンコエスエフ)', 'mystery'), old(2, '図解 架空の病理学の話', 'comic'), old(3, '架空物語 3', 'comic'), old(4, '架空の日本史', 'mind'),
+    old(5, '架空の庭', 'mind'), old(6, '架空の経営学', 'mind'), old(7, '図解 架空の統計学', 'comic'));
+  await store.set(asin(7), { genre: 'life' });
+  await store.open('demo');
+  await store.open('mine');
+  assert.deepEqual([1, 2, 3, 4, 5, 6, 7].map((n) => genre(asin(n))), ['sf', 'science', 'comic', 'society', 'mind', 'business', 'life']);
+  // 取り込み直すと、保存していなかった売り場の名前だけが補われる
+  await load({ ...old(5, '架空の庭', 'business'), kinds: ['ビジネス・経済'] }, { ...old(7, '図解 架空の統計学', 'science'), kinds: ['科学・数学'] });
+  assert.deepEqual([genre(asin(5)), genre(asin(7)), store.items.length], ['business', 'life', 7]);
 });
 
 test('公開版の CSP は、書誌と表紙の先のほかを許していない', () => {

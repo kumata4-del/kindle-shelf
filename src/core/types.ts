@@ -26,7 +26,11 @@ export interface Book {
   id: string;
   title: string;
   authors: string[];
+  /** 取り込んだときの棚。画面では、下の手がかりから求め直した棚（genres.ts の judgeBook）を使う */
   genre: GenreId;
+  /** 棚を決める手がかり。kinds は一覧に付いていた売り場の名前、ndc は図書館の分類で、空文字は探しても無かった印。kinds が無いのは、これを保存していなかった版の本 */
+  kinds?: string[];
+  ndc?: string;
   /** 0 は未取得 */
   pages: number;
   /** 購入日（ミリ秒）。0 は不明 */
@@ -80,6 +84,8 @@ export interface Item {
   authors: string[];
   author: string;
   genre: GenreId;
+  /** 棚が決めきれず、図書館の分類（NDC）もまだ調べていない */
+  unsure: boolean;
   pages: number;
   /** ページ数が本人の手入力か */
   pagesByHand: boolean;

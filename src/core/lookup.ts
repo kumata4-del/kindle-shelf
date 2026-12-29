@@ -3,10 +3,10 @@ import { bare, searchTitle, toIsbn10, toIsbn13 } from './text.ts';
 /*
  * 外部と通信するのは、このファイルだけ。呼ぶのは次の 2 か所。
  *   詳細画面の「書誌を再検索」        押したときだけ、その 1 冊を調べる
- *   表紙の自動取得（cover/real.ts）   自分の本棚で、設定が入っているあいだだけ。デモの本では呼ばない
+ *   表紙と分類の自動取得（cover/real.ts）   自分の本棚で、設定が入っているあいだだけ。デモの本では呼ばない
  * 送るのは、書名・著者名・本の番号（ASIN か ISBN）だけ。
  *   openBD        ISBN から書名・著者・ページ数
- *   CiNii Books   書名か ISBN から書名・著者・ページ数・ISBN
+ *   CiNii Books   書名か ISBN から書名・著者・ページ数・ISBN・図書館の分類（NDC）
  *   Amazon の画像、Open Library   番号から表紙（openBD・国会図書館・Google の画像は、ほかのサイトでの読み取りをブラウザに許していないので使えない）
  */
 const OPENBD = 'https://api.openbd.jp/v1/get';
@@ -24,11 +24,15 @@ export interface Candidate {
   publisher: string;
   year: string;
   isbn: string;
+  /** 日本十進分類法の番号。載っていなければ空文字 */
+  ndc: string;
 }
 
 export interface Found {
   candidates: Candidate[];
   covers: Blob[];
+  /** 調べた ISBN か、書名と著者にぴったり合う本の NDC。書名だけが同じ本は、別の本かもしれないので空文字 */
+  ndc: string;
 }
 
 /** 画面に出す理由。failed は通信できなかった先があるという印 */
@@ -81,6 +85,7 @@ export function readOpenBd(data: any): Candidate[] {
     publisher: String(summary.publisher ?? ''),
     year: String(summary.pubdate ?? '').slice(0, 4),
     isbn: String(summary.isbn ?? ''),
+    ndc: '',
   }].filter(({ title }) => title);
 }
 
@@ -96,6 +101,7 @@ export function readCinii(data: any): Candidate[] {
     publisher: first(book['dc:publisher']),
     year: first(book['dc:date']).slice(0, 4),
     isbn,
+    ndc: [book['dc:subject'] ?? []].flat().map((subject) => String(subject).match(/^NDC\d*:(\d[\d.]{0,11})/)?.[1]).find(Boolean) ?? '',
   }];
 }
 
@@ -138,7 +144,18 @@ export async function findIsbn(title: string, author: string, signal: AbortSigna
     ncid: String(same[0]['@id'] ?? '').match(NCID)?.[1] ?? '',
   };
 }
-export const pagesByNcid = async (ncid: string, signal: AbortSignal): Promise<number> => readCinii(await (await request(`${CINII}/ncid/${ncid}.json`, signal))?.json())[0]?.pages ?? 0;
+export const recordByNcid = async (ncid: string, signal: AbortSignal): Promise<Candidate | undefined> => readCinii(await (await request(`${CINII}/ncid/${ncid}.json`, signal))?.json())[0];
+
+/** 副題と巻数を落とした、シリーズの名前。「図解 2時間でわかる…」の数字は巻数ではない */
+export const seriesTitle = (title: string): string => searchTitle(title).split(/\s*[:―—〜~|]|\s-\s/)[0]!.replace(/\s+(?:第?\d+(?:[巻話集部冊版]|年度?版)?(?:\s.*)?|[上中下]巻?)$/, '').trim() || title;
+/** NDC を読む書誌番号。分類は巻や版が違っても変わらないので、著者が同じなら、書名の始まりが合えばよい。書名の近い順 */
+export async function findSeries(title: string, author: string, signal: AbortSignal): Promise<string[]> {
+  const name = seriesTitle(title);
+  const list = await (await request(`${CINII}/books/opensearch/search?title=${encodeURIComponent(name)}${author && `&author=${encodeURIComponent(author)}`}&count=20&format=json`, signal))?.json();
+  const same = [list?.['@graph']?.[0]?.items ?? []].flat().map((item: any) => ({ name: bare(first(item?.title)), ncid: String(item?.['@id'] ?? '').match(NCID)?.[1] ?? '' }))
+    .filter((item) => item.ncid && (author ? item.name.startsWith(bare(name)) : item.name === bare(name))).sort((a, b) => a.name.length - b.name.length);
+  return !author && same.length > 1 ? [] : same.map(({ ncid }) => ncid); // 著者が分からず同名の本が並んだら、どれか決められない
+}
 
 /** ISBN をまとめて openBD に渡し、ページ数の載っている本だけを返す */
 export async function pagesByIsbn(isbns: string[], signal: AbortSignal): Promise<Map<string, number>> {
@@ -162,6 +179,7 @@ export async function lookup(id: string, text: string, author: string, signal: A
   const codes = [/^B[A-Z0-9]{9}$/.test(id) ? id : toIsbn13(id), isbn, ...candidates.filter(near).map((item) => item.isbn)];
   const covers = await Promise.all([...new Set(codes.filter(Boolean))].slice(0, 3).map((code) => coverByNumber(code, signal).catch(() => null)));
   const images = covers.filter((blob) => blob !== null);
-  if (candidates.length || images.length) return { state: 'found', candidates: candidates.slice(0, 5), covers: images };
+  const ndc = isbn || (author && answers.length === 1) ? candidates.find((item) => near(item) && item.ndc)?.ndc : '';
+  if (candidates.length || images.length) return { state: 'found', candidates: candidates.slice(0, 5), covers: images, ndc: ndc ?? '' };
   return { state: answers.every((list) => list === null) ? 'failed' : 'none' };
 }
