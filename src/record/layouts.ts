@@ -78,7 +78,7 @@ const LAYOUT: Record<ModeId, Layout> = {
     reach: () => [PILE + 1, 12],
     // 横持ちのスマホでは箱の手前を画面の外へ送り、ジャケットを大きく見せる。箱の名札は見えなくなるので、下の札が代わりをする（style.css）
     shot: (rect) => ({ w: 2.7, max: 215, elevation: 0.5, ...(rect.h < 300 && rect.w > rect.h * 2.5 ? { h: 3.5, at: new Vector3(0, 1.12, 0.5) } : { h: 4.05, at: new Vector3(0, 0.92, 0.6) }) }),
-    drag: (_dx, dy, ppu) => dy / (ppu * 0.5), // 横の動きは、隣の箱へ移る操作（stage.ts）
+    drag: (_dx, dy, ppu) => dy / (ppu * 0.5), // マウスだけ。横に引けば隣の箱へ（hall.ts）。指の払いは flick.ts
     pull: new Vector3(0, 0.85, 0.5),
     arc: 0.9,
     mirror: false,

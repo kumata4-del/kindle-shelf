@@ -51,9 +51,11 @@ function hiss(ctx: AudioContext, out: AudioNode, t: number, { dur, gain, freq, q
   src.start(t);
 }
 
-export type CueName = 'slide' | 'land' | 'needle' | 'lift';
+export type CueName = 'flip' | 'slide' | 'land' | 'needle' | 'lift';
 /** 鳴らし方。あとで止める音だけ、その音源を返す */
 const CUES: Record<CueName, (ctx: AudioContext, out: AudioNode, t: number) => AudioBufferSourceNode | void> = {
+  // クレートのジャケットが手前へ倒れる「パタン」。紙がこすれて、前の 1 枚に当たる
+  flip: (ctx, out, t) => { hiss(ctx, out, t, { dur: 0.13, gain: 0.14, freq: 2600, q: 0.5, attack: 0.05 }); thump(ctx, out, t + 0.09, 170, 85, 0.24, 0.09); },
   // ジャケットから盤が滑り出る紙ずれ
   slide: (ctx, out, t) => { hiss(ctx, out, t, { dur: 0.42, gain: 0.16, freq: 3200, q: 0.5, attack: 0.16 }); },
   // プラッターに盤が載る

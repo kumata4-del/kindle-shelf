@@ -26,7 +26,10 @@ export class FlatStage implements Stage {
     for (const hall of this.halls) {
       let from = 0;
       hall.el.addEventListener('pointerdown', ({ clientX }) => { from = clientX; });
-      hall.el.addEventListener('pointerup', ({ clientX }) => { if (Math.abs(clientX - from) >= 40) this.step(hall, clientX < from ? 1 : -1); });
+      hall.el.addEventListener('pointerup', ({ clientX, pointerType }) => {
+        if (hall.name === 'crate' && pointerType !== 'mouse') return; // 指の払いは flick.ts
+        if (Math.abs(clientX - from) >= 40) this.step(hall, clientX < from ? 1 : -1);
+      });
     }
   }
   setView(name: ModeId, boxes: Box[], now: number, index: number): void {

@@ -4,6 +4,7 @@ import { splitLabel } from '../core/text.ts';
 import { type Item } from '../core/types.ts';
 import { h, icon, type IconName } from '../ui/dom.ts';
 import { dialMarks } from './crates.ts';
+import { onFlick } from './flick.ts';
 
 export const count = (n: number) => n.toLocaleString('ja-JP');
 export const pressed = (button: Element, on: boolean) => button.setAttribute('aria-pressed', String(on));
@@ -14,6 +15,10 @@ export interface SectionHost {
   start(at: Section, index: number): void;
   fav(at: Section): void;
   jump(id: ModeId): void;
+  /** クレートを、指の払いで 1 枚だけめくる。way=1 で次、-1 で前 */
+  flip(at: Section, way: number): void;
+  /** 「縦でめくる」の入と切 */
+  dig(on: boolean): void;
   clear(): void;
 }
 
@@ -25,6 +30,9 @@ export class Section {
   readonly art = h('div', { class: 'flat' });
   /** クレートだけに出す、ジャンルの箱の札 */
   readonly tabs = h('div', { class: 'crates', role: 'group', 'aria-label': 'ジャンルの箱' });
+  /** クレートだけに出す、「縦でめくる」の切り替え */
+  private readonly digger = h('button', { type: 'button', class: 'digger' }, '縦でめくる');
+  private readonly hold: ((e: TouchEvent) => void) | null = null;
   readonly caption: HTMLElement;
   readonly play: HTMLButtonElement;
   /** 並んでいる本と、選んでいる本の番号 */
@@ -67,9 +75,20 @@ export class Section {
       h('div', { class: 'now-buttons' }, this.prev, this.play, this.fav, this.next),
       h('div', { class: 'dial-row' }, modes, h('div', { class: 'dial' }, this.marks, this.needle, this.scrub), this.pos));
     this.el = h('section', { class: 'hall', 'data-layout': id, 'aria-label': `${name}の棚` },
-      this.canvas, h('div', { class: 'shelf-ui' }, h('h2', { class: 'hall-name' }, icon(id), name), this.empty, this.caption));
+      this.canvas, h('div', { class: 'shelf-ui' }, h('h2', { class: 'hall-name' }, icon(id), name), id === 'crate' && this.digger, this.empty, this.caption));
+    if (id !== 'crate') return;
+    this.digger.addEventListener('click', () => host.dig(!this.digging));
+    this.hold = onFlick(this.el, () => this.digging, (way) => host.flip(this, way));
   }
 
+  /** 縦の払いでもめくれる。そのあいだ、この区画の上ではページが流れない（style.css の touch-action） */
+  get digging(): boolean { return this.el.classList.contains('digging'); }
+  dig(on: boolean): void {
+    this.el.classList.toggle('digging', on);
+    this.el[on ? 'addEventListener' : 'removeEventListener']('touchmove', this.hold as EventListener, { passive: false });
+    this.digger.classList.toggle('primary', on);
+    this.digger.textContent = on ? 'スクロールに戻る' : '縦でめくる';
+  }
   /** 選んでいる本の、いまの記録 */
   get item(): Item | null {
     const item = this.view[this.index];

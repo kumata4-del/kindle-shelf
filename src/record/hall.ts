@@ -217,6 +217,7 @@ export function createHall(name: ModeId, canvas: HTMLCanvasElement, studio: Stud
   addEventListener('pointerdown', () => { tapped = false; }, true); // 長押しのあとは click が来ない。残った印で、小窓を閉じるタップを棚に効かせない
   canvas.addEventListener('pointerdown', (e) => {
     if (e.button || drag) return;
+    if (crated && e.pointerType !== 'mouse') { tapped = true; return; } // クレートを払う指は、区画が受けて 1 枚ずつめくる（flick.ts）。ここで受けるのは、押したときだけ
     drag = { id: e.pointerId, x: e.clientX, y: e.clientY, pos, moved: false, caught: false, aside: false, samples: [[e.timeStamp, pos]] };
     // 流れているウォールは、触れたら止まる。止めただけの指で本を開かない
     if (wall && Math.abs(target - pos) > 0.3) { drag.caught = true; setTarget(pos); }
@@ -231,12 +232,12 @@ export function createHall(name: ModeId, canvas: HTMLCanvasElement, studio: Stud
     if (e.pointerId !== drag.id) return;
     const dx = e.clientX - drag.x, dy = e.clientY - drag.y, far = Math.hypot(dx, dy);
     if (!drag.moved) {
-      // 指の縦の動きは、ページを流すもの。クレートをめくれるのは、マウスで縦に引いたときだけ
+      // 指の縦の動きは、ページを流すもの
       if (far < 7 || (e.pointerType !== 'mouse' && Math.abs(dy) >= Math.abs(dx))) return;
       drag.moved = true;
       studio.finishClosing(); // 記録の変更が並びに反映されると、位置も箱の番号も変わる
       Object.assign(drag, { pos, samples: [[drag.samples[0][0], pos]] }); // 押さえている間に棚が動いていても、いまの場所から引く
-      drag.aside = crated && Math.abs(dx) > Math.abs(dy); // クレートの横の動きは、箱をめくらずに通路を動かす
+      drag.aside = crated && Math.abs(dx) > Math.abs(dy); // クレートをマウスで横に引くと、本をめくらずに通路を動かす
       if (drag.aside) Object.assign(drag, { pos: aisle.at, samples: [[e.timeStamp, aisle.at]] });
       drag.x += (dx / far) * 7;
       drag.y += (dy / far) * 7;

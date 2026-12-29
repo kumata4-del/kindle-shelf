@@ -3,7 +3,7 @@
   python -X utf8 tests/browser.py                全部（撮った画面は work/shots/）
   python -X utf8 tests/browser.py pc study data   画角と場面を選ぶ
 """
-import base64, contextlib, functools, http.server, io, json, msvcrt, os, re, shutil, sys, threading, time, traceback, zipfile
+import base64, contextlib, ctypes, functools, http.server, io, json, msvcrt, os, re, shutil, sys, threading, time, traceback, zipfile
 from pathlib import Path
 from urllib.parse import quote
 from playwright.sync_api import sync_playwright
@@ -17,25 +17,17 @@ SECRET = 'imaginary-home,never-read-this-line'
 
 @contextlib.contextmanager
 def chrome_lock():
-    """ほかの案件と同じ 1 バイトのロック。取れるまで待ち、必ず放す"""
+    """ほかの案件と同じ 1 バイトのロック。空きを見に行くのを繰り返すと、待ち行列に並ぶ案件に先を越され続けるので、同じ列に並んで待つ"""
     fd = os.open(LOCK, os.O_RDWR | os.O_CREAT)
+    late = threading.Timer(2400, lambda: (print('Chrome の共有ロックを 40 分待っても取れませんでした', flush=True), os._exit(1)))
+    late.daemon = True; late.start()
     try:
-        for _ in range(1200):
-            try:
-                os.lseek(fd, 0, 0)
-                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
-                break
-            except OSError:
-                time.sleep(1)
-        else:
-            raise TimeoutError('Chrome の共有ロックを 20 分待っても取れませんでした')
-        try:
-            yield
-        finally:
-            os.lseek(fd, 0, 0)
-            msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+        # 2=占有。空くまで戻らない
+        if not ctypes.windll.kernel32.LockFileEx(ctypes.c_void_p(msvcrt.get_osfhandle(fd)), 2, 0, 1, 0, (ctypes.c_void_p * 4)()): raise ctypes.WinError()
+        late.cancel()
+        yield
     finally:
-        os.close(fd)
+        os.close(fd)  # 閉じれば、ロックも外れる
 
 
 class Server(http.server.ThreadingHTTPServer):
@@ -563,12 +555,12 @@ def gacha(tab):
     tab.go('study')
 
 
-def swipe(tab, at, dx, dy):
+def swipe(tab, at, dx, dy, steps=8, pace=0.012):
     """指で払う。縦に流すか、棚が受けるかは、ブラウザが touch-action を見て決める"""
     cdp = tab.context.new_cdp_session(tab.page)
     touch = lambda kind, *points: cdp.send('Input.dispatchTouchEvent', {'type': kind, 'touchPoints': [{'x': x, 'y': y} for x, y in points]})
     touch('touchStart', at)
-    for step in range(1, 9): touch('touchMove', (at[0] + dx * step / 8, at[1] + dy * step / 8)); tab.rest(0.012)
+    for step in range(1, steps + 1): touch('touchMove', (at[0] + dx * step / steps, at[1] + dy * step / steps)); tab.rest(pace)
     touch('touchEnd')
     cdp.detach()
 
@@ -630,8 +622,8 @@ def record(tab):
         # 何も写っていない画面は、PNG にすると極端に小さい
         size = len(page.screenshot(clip={'x': 0, 'y': top, 'width': width * 0.5, 'height': (height - top) * 0.5}))
         tab.check(size > 30000, f'{name}: 何か写っている', f'{size} バイト')
-        # クレートは横に払うと隣のジャンルの箱へ、ほかは隣の本へ。ページは縦に動かない
-        seen = lambda: page.locator('.crates [aria-pressed=true]').text_content() if id == 'crate' else slider(id).input_value()
+        # 横に払うと本が送られ、ページは縦に動かない。クレートをマウスで引いたときだけは、隣のジャンルの箱へ
+        seen = lambda: page.locator('.crates [aria-pressed=true]').text_content() if id == 'crate' and not tab.touch else slider(id).input_value()
         was, stay = seen(), roll()
         middle = (width * (0.32 if tab.view == 'wide' else 0.5), top + (height - top) * 0.3)
         if tab.touch: swipe(tab, middle, -150, 0)
@@ -1263,6 +1255,149 @@ def flat(tab):
     tab.rest(0.5)
     tab.check(page.evaluate("document.querySelector('.halls').scrollTop") > 60, '平面の棚の上でも、ページが縦に流れる')
     tab.start()  # 次の場面のために、3D の使えるブラウザに戻す
+
+
+def flips(tab, name):
+    """クレートを指で 1 枚ずつめくる。ふだんは横の払いだけ、「縦でめくる」のあいだは縦の払いでも"""
+    page, crate = tab.page, '.hall[data-layout=crate] '
+    width, height = VIEWS[tab.view]
+    slider, digger = page.locator(crate + 'input[type=range]'), page.locator(crate + '.digger')
+    roll = lambda: page.evaluate("Math.round(document.querySelector('.halls').scrollTop)")
+    now = lambda: int(slider.input_value())
+    front = lambda: page.locator('.crates [aria-pressed=true]').text_content()
+    title = lambda: page.locator(crate + '.now-title').text_content()
+    sounds = lambda: page.evaluate('flips_')
+    def at_crate():
+        page.evaluate('document.activeElement.blur()'); page.keyboard.press('2'); tab.rest(1)
+    page.locator(FLOW + '.title-box').click(); at_crate()  # 1 回触れておくと、音を出せるようになる
+    box = page.locator(crate).bounding_box()
+    middle = (width / 2, box['y'] + page.locator(crate + '.now').bounding_box()['y'] / 2 - box['y'] / 2)
+    if not tab.touch:
+        tab.check(not digger.is_visible(), f'{name}: 指の使えない画面には「縦でめくる」を出さない')
+        return
+    # はじめて開いたときに浮いている表紙の案内にも隠れない
+    bare = lambda: digger.evaluate("(el) => { const { left, right, top, bottom } = el.getBoundingClientRect(); return [[left + 3, top + 3], [right - 3, top + 3], [left + 3, bottom - 3], [right - 3, bottom - 3]].every(([x, y]) => document.elementFromPoint(x, y) === el); }")
+    chip = page.locator('.cover-chip')
+    tab.check(chip.is_visible() and bare(), f'{name}: 表紙の案内が出ていても、「縦でめくる」が隠れない')
+    digger.tap(); tab.rest(0.4)
+    tab.check(digger.text_content() == 'スクロールに戻る' and bare(), f'{name}: 表紙の案内が出ていても、「スクロールに戻る」が隠れない')
+    tab.shot(f'{name}-dig-guide', 0.4)
+    digger.tap(); chip.get_by_label('案内を閉じる').tap(); tab.rest(0.4)
+    def turned(what, want, dx, dy, start=middle, **how):
+        """払って、枚数・書名・箱・ページの位置・音の回数を、払う前と比べる"""
+        was = (now(), roll(), front(), title(), sounds())
+        swipe(tab, start, dx, dy, **how); tab.rest(0.35)
+        is_ = (now(), roll(), front(), title(), sounds())
+        tab.check(is_[0] - was[0] == want and is_[1:3] == was[1:3] and (is_[3] != was[3]) == bool(want) and is_[4] - was[4] == abs(want), f'{name}: {what}と {want:+d} 枚', f'{was} → {is_}')
+    fast = {'steps': 3, 'pace': 0.004}
+    across = width * 0.45
+    slider.fill('40'); tab.rest(0.6)
+    turned('短く左へ払う', 1, -30, 0, steps=3)
+    turned('短く右へ払う', -1, 30, 0, steps=3)
+    turned('長く速く左へ払う', 1, -across, 4, (width * 0.7, middle[1]), **fast)
+    turned('長く速く右へ払う', -1, across, 4, (width * 0.3, middle[1]), **fast)
+    turned('端から端までゆっくり払う', 1, -width * 0.8, 10, (width * 0.9, middle[1]), steps=20, pace=0.02)
+    turned('斜めに払う', 0, -90, 80)
+    turned('書名の上を左へ払う', 1, -120, 0, (width * 0.4, page.locator(crate + '.title-box').bounding_box()['y'] + 30))
+    was = now()
+    for _ in range(4): swipe(tab, middle, -100, 0, **fast)
+    tab.rest(0.4); tab.check(now() == was + 4, f'{name}: 倒れきる前に続けて 4 回払うと +4 枚', f'{was} → {now()}')
+    # 縦の払いは、ページのもの
+    was, stay = now(), roll()
+    swipe(tab, middle, 0, -90); tab.rest(0.6); down = roll()
+    swipe(tab, middle, 0, 90); tab.rest(0.6)
+    tab.check(down > stay + 40 and roll() < down - 40 and now() == was, f'{name}: 縦に払うとページが流れ、枚数は変わらない', f'{stay} → {down} → {roll()}、{was} → {now()}')
+    at_crate()
+    # 端では止まる。音も鳴らない
+    slider.fill('0'); tab.rest(0.5)
+    turned('先頭で前へ払う', 0, across, 0, (width * 0.3, middle[1]), **fast)
+    turned('先頭から次へ払う', 1, -60, 0)
+    slider.fill(slider.get_attribute('max')); tab.rest(0.5)
+    turned('末尾で次へ払う', 0, -across, 0, (width * 0.7, middle[1]), **fast)
+    turned('末尾から前へ払う', -1, 60, 0)
+    slider.fill('40'); tab.rest(0.5)
+    tab.shot(f'{name}-flip', 0.6)
+
+    # 「縦でめくる」。ずれた所から押しても、クレートが画面に合わさる
+    aligned = roll()
+    page.evaluate("document.querySelector('.halls').scrollBy({ top: -70, behavior: 'instant' })"); tab.rest(0.3)
+    tab.check(digger.text_content() == '縦でめくる' and digger.bounding_box()['height'] >= 44, f'{name}: 「縦でめくる」のボタンが、指で押せる大きさで出ている')
+    digger.tap(); tab.rest(1)
+    tab.check(digger.text_content() == 'スクロールに戻る' and roll() == aligned, f'{name}: 押すとクレートが画面に合わさり、ボタンが「スクロールに戻る」に替わる', f'{digger.text_content()} {aligned} → {roll()}')
+    tab.shot(f'{name}-dig', 0.6)
+    reach = min(height * 0.5, box['height'] * 0.6)
+    top, low = (middle[0], box['y'] + 60), (middle[0], box['y'] + 40 + reach)
+    turned('縦でめくる: 手前へ短く引く', 1, 0, 30, steps=3)
+    turned('縦でめくる: 奥へ短く押す', -1, 0, -30, steps=3)
+    turned('縦でめくる: 手前へ長く速く引く', 1, 4, reach, top, **fast)
+    turned('縦でめくる: 奥へ長く速く押す', -1, 4, -reach, low, **fast)
+    turned('縦でめくる: 手前へゆっくり長く引く', 1, 30, reach, top, steps=20, pace=0.02)
+    turned('縦でめくる: 左へ払う', 1, -120, 0)
+    turned('縦でめくる: 右へ払う', -1, 120, 0)
+    for what, part in (('書名', '.title-box'), ('ボタン', '.set'), ('目盛り', '.dial'), ('札', '.crates [aria-pressed=true]')):
+        on = page.locator(crate + part)
+        if not on.is_visible(): continue
+        spot = on.bounding_box()
+        turned(f'縦でめくる: {what}の上から奥へ押す', -1, 0, -80, (spot['x'] + spot['width'] / 2, spot['y'] + spot['height'] / 2))
+    was, stay = now(), roll()
+    for _ in range(5): swipe(tab, top, 0, 100, **fast)
+    tab.rest(0.4); tab.check((now(), roll()) == (was + 5, stay), f'{name}: 縦でめくる: 続けて 5 回引くと +5 枚', f'{was} → {now()}、{stay} → {roll()}')
+    tab.check(page.locator('body[data-mode=shelf]').count() == 1, f'{name}: 払った指の下にあったボタンは押されない')
+
+    def freed(how):
+        was, stay = now(), roll()
+        swipe(tab, middle, 0, -90); tab.rest(0.6)
+        tab.check(digger.text_content() == '縦でめくる' and roll() > stay + 40 and now() == was, f'{name}: {how}と、縦の払いでページが流れる', f'{digger.text_content()} {stay} → {roll()}、{was} → {now()}')
+        at_crate()
+    def dig():
+        digger.tap(); tab.rest(0.6)
+        tab.check(digger.text_content() == 'スクロールに戻る', f'{name}: 「縦でめくる」が入る')
+    # 3D では、速い払いの直後でも 1 回で戻れる。平面では、払った本を描き直して指の下の部品が入れ替わるので、Chrome が最初の 1 回を捨てることがある
+    if name == '平面': swipe(tab, middle, 0, 60); tab.rest(0.4)
+    digger.tap(); freed('「スクロールに戻る」を押す')
+    dig(); page.keyboard.press('Escape'); freed('Esc を押す')
+    dig(); tab.go('study'); tab.go('record'); tab.rest(0.6); freed('書斎へ行って戻る')
+    dig(); page.locator(crate + '.modes').get_by_text('ウォール', exact=True).tap(); tab.rest(1.2); at_crate(); freed('ほかの棚へ飛んで戻る')
+    dig(); page.evaluate("document.querySelector('.halls').scrollTo({ top: 0, behavior: 'instant' })"); tab.rest(0.4); at_crate(); freed('ページを一気に流してクレートを離れる')
+    if tab.view == 'phone':
+        dig(); swipe(tab, (width / 2, height - 20), 0, -70); tab.rest(0.6)
+        tab.check(digger.text_content() == '縦でめくる' and digger.bounding_box()['y'] + 44 > page.locator('.top').bounding_box()['height'], f'{name}: 下にのぞいた棚からページを流すと、ボタンが隠れきる前に元へ戻る', str(digger.bounding_box()))
+        at_crate()
+    # 盤をのせて、詳細を開いて閉じても、続きからめくれて、ボタンで戻れる
+    dig(); on = title(); page.locator(crate + '.set').tap(); page.locator('.liner').wait_for(); tab.rest(2.5)
+    tab.check(page.locator('.liner h2').text_content() == on, f'{name}: めくって選んだ本が、ライナーノーツとプレーヤーに出る')
+    page.locator('.liner .cta').tap(); page.locator('dialog[open]').wait_for(); page.keyboard.press('Escape'); tab.rest(0.4)
+    page.locator('.eject').tap(); tab.rest(3)
+    turned('縦でめくる: 盤を戻したあとに手前へ引く', 1, 0, 100)
+    digger.tap(); freed('詳細を閉じて「スクロールに戻る」を押す')
+    # 押す操作は前のまま
+    page.locator('.crates').get_by_text('すべて').evaluate("(el) => el.nextSibling.click()"); tab.rest(1)
+    tab.check(front() != 'すべて' and now() == 0, f'{name}: 札を押すと、箱が替わる', front())
+    turned('替えた箱を左へ払う', 1, -100, 0)
+    was, box_ = now(), front()
+    if name == '3D':
+        pitch = float(page.locator('.crates').evaluate("(el) => el.style.getPropertyValue('--pitch')")[:-2])
+        page.touchscreen.tap(min(width - 8, width / 2 + pitch), box['y'] + (page.locator(crate + '.now').bounding_box()['y'] - box['y']) * 0.6); tab.rest(1.2)
+        tab.check(front() not in ('すべて', box_), f'{name}: 横に見えている箱を押すと、その箱へ移る', f'{box_} → {front()}')
+    page.locator('.crates').get_by_text('すべて').evaluate('(el) => el.click()'); tab.rest(1.2)
+    if tab.view == 'phone':
+        was, tabs = now(), page.locator('.crates'); strip = tabs.bounding_box(); left = tabs.evaluate('(el) => el.scrollLeft')
+        swipe(tab, (width * 0.8, strip['y'] + 22), -200, 0, **fast); tab.rest(0.6)
+        tab.check(now() == was and front() == 'すべて' and tabs.evaluate('(el) => el.scrollLeft') > left + 50, f'{name}: 札の列を勢いよく流しても、本はめくれない', f'{was} → {now()}')
+    on = title(); page.touchscreen.tap(*middle); tab.rest(0.4)
+    tab.check(page.locator('body[data-mode=deck]').count() == 1 and page.locator('.liner h2').text_content() == on, f'{name}: いちばん前のジャケットを押すと、プレーヤーにのる')
+    page.locator('.eject').wait_for(); tab.rest(2); page.locator('.eject').tap(); tab.rest(2.5)
+
+
+@scene
+def flip(tab):
+    """クレートの 1 枚めくりと「縦でめくる」。3D でも平面でも同じ"""
+    count = """() => { window.flips_ = 0; const make = AudioContext.prototype.createOscillator; AudioContext.prototype.createOscillator = function () { flips_++; return make.call(this); }; }"""
+    for name, args in (('3D', ()), ('平面', ('--disable-3d-apis',))):
+        tab.start(args); tab.page.evaluate(count)
+        tab.go('record'); tab.rest(1.5)
+        flips(tab, name)
+    tab.start()
 
 
 def real_covers(page, count):
