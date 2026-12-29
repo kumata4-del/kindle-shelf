@@ -16,13 +16,14 @@ type Point = [x: number, y: number];
 interface Hand { end?: 'pointerup' | 'pointercancel'; pointerType?: string }
 const line = (dx: number, dy: number, steps = 8): Point[] => Array.from({ length: steps }, (_, i) => [(dx * (i + 1)) / steps, (dy * (i + 1)) / steps]);
 
-/** (200, 300) に触れて、点を順にたどって離す。点の間は 8ms */
-function hand(el: EventTarget) {
+/** (200, 300) に触れて、点を順にたどって離す。点の間は 8ms。2 番は、同時に触れた 2 本目の指 */
+function hand(el: EventTarget, page: [type: string, run: (e: object) => void][] = []) {
   let clock = 0;
-  const send = (type: string, [x, y]: Point, pointerId = 1, pointerType = 'touch', detail = 1) => {
-    const event = Object.assign(new Event(type, { cancelable: true }), { clientX: 200 + x, clientY: 300 + y, pointerId, pointerType, button: 0, isPrimary: pointerId === 1, detail });
+  const send = (type: string, [x, y]: Point, pointerId = 1, pointerType = 'touch', detail = 1, button = 0) => {
+    const event = Object.assign(new Event(type, { cancelable: true }), { clientX: 200 + x, clientY: 300 + y, pointerId, pointerType, button, isPrimary: pointerId !== 2, detail });
     Object.defineProperty(event, 'timeStamp', { value: clock += 8 });
-    return el.dispatchEvent(event);
+    for (const [kind, run] of page) if (kind === type) run(event); // 区画に届く前に、window が聞く
+    return !event.cancelBubble && el.dispatchEvent(event);
   };
   const swipe = (path: Point[], { end = 'pointerup', pointerType = 'touch' }: Hand = {}) => {
     send('pointerdown', [0, 0], 1, pointerType);
@@ -32,9 +33,14 @@ function hand(el: EventTarget) {
   return { send, swipe };
 }
 function crate(upright = false) {
-  const el = Object.assign(new EventTarget(), { on: '', closest(part: string): object | null { return part === this.on ? { overflowX: this.flow } : null; }, flow: 'auto' }), ways: number[] = [];
+  const el = Object.assign(new EventTarget(), { on: '', closest(part: string): object | null { return part === this.on ? this : null; }, overflowX: 'auto' }), ways: number[] = [];
+  // .halls の scroll は上へ伝わらないので、capture で聞かないと届かない
+  const page: [type: string, run: (e: object) => void][] = [], plain = globalThis.addEventListener;
+  Object.assign(globalThis, { addEventListener: (type: string, run: (e: object) => void, how?: boolean | { capture?: boolean }) => { if (how === true || (how && how.capture)) page.push([type, run]); } });
   const hold = onFlick(el as unknown as HTMLElement, () => upright, (way) => ways.push(way));
-  return { el, ways, hold, take: () => ways.splice(0), ...hand(el) };
+  Object.assign(globalThis, { addEventListener: plain });
+  const scrolled = (e: object) => { for (const [type, run] of page) if (type === 'scroll') run(e); };
+  return { el, ways, hold, page, scrolled, take: () => ways.splice(0), ...hand(el, page) };
 }
 
 test('払いの向き: 左へは次、右へは前。短すぎる動きと、縦・斜めの動きは払いではない', () => {
@@ -70,7 +76,7 @@ test('横に流れる札の列の上でも、「縦でめくる」の縦の払�
   assert.deepEqual(at.take(), [1, -1]);
   for (const way of [[-67, 22], [67, -22], [-120, 30], [-35, 21]] as Point[]) at.swipe([way], { end: 'pointercancel' });
   assert.deepEqual(at.take(), [], '札を流す指が傾いていても、めくれない');
-  at.el.flow = 'clip';
+  at.el.overflowX = 'clip';
   at.swipe(line(-80, 4));
   assert.deepEqual(at.ways, [1], '横持ちの 3D の札は流れないので、払えばめくれる');
 });
@@ -136,6 +142,72 @@ test('払った指を離しても、その下のボタンや本を押したこ�
   at.swipe(line(0, -60), { end: 'pointercancel' });
   at.send('pointerdown', [0, 0], 1, 'mouse'); at.send('click', [0, 0], 1, 'mouse');
   assert.equal(clicks, 3, '指で払ったあとにマウスで押しても、届く');
+});
+
+test('切り替えのボタンは、click が来ても来なくても、1 回押せば 1 度だけ切り替わる', () => {
+  for (const upright of [false, true]) {
+    const at = crate(upright), tap = (type?: string) => { at.send('pointerdown', [0, 0], 1, type); at.send('pointerup', [2, 3], 1, type); };
+    let turns = 0;
+    const turned = () => { const n = turns; turns = 0; return n; };
+    Object.assign(at.el, { click() { at.send('click', [0, 0], 1, 'touch', 0); } }); // element.click() の detail は 0
+    at.el.addEventListener('click', (e) => { if (!e.cancelBubble) turns++; });
+    for (let n = 0; n < 5; n++) at.swipe(line(-100, 0, 3));
+    at.el.on = '.digger';
+    tap();
+    assert.equal(turned(), 1, '速い払いの直後に、click が来ない');
+    at.send('click', [2, 3]);
+    assert.equal(turned(), 0, '遅れて click が来ても、2 度は切り替えない');
+    at.send('click', [0, 0], 1, '', 0);
+    assert.equal(turned(), 1, 'そのあとの Enter と Space は効く');
+    at.send('click', [0, 0], -1, '');
+    assert.equal(turned(), 1, '読み上げソフトから押しても効く');
+    tap(); tap('pen');
+    assert.equal(turned(), 2, '続けて押せば、押した回数だけ');
+    tap('mouse');
+    assert.equal(turned(), 0, 'マウスは、離した時ではなく');
+    at.send('click', [2, 3], 1, 'mouse');
+    assert.equal(turned(), 1, 'click で切り替わる');
+    at.swipe(line(-100, 0, 3)); at.swipe(line(-10, 10)); at.swipe([[1, 1]], { end: 'pointercancel' });
+    at.send('pointerdown', [0, 0]); at.send('pointerdown', [50, 0], 2); at.send('pointerup', [50, 0], 2); at.send('pointerup', [0, 0]);
+    assert.equal(turned(), 0, 'ボタンから払った指、ブラウザが取り上げた指、2 本の指では切り替わらない');
+    at.send('pointerdown', [0, 0], 1, 'pen', 1, 2); at.send('pointerup', [0, 0], 1, 'pen', 1, 2);
+    assert.equal(turned(), 0, 'ペンの横のボタンでは切り替わらない');
+  }
+});
+
+test('流れているページを止めただけの指では、「縦でめくる」に入らない。止まったあとと、戻る時は 1 回で効く', () => {
+  for (const upright of [false, true]) {
+    const at = crate(upright), { scrolled } = at;
+    let turns = 0;
+    Object.assign(at.el, { on: '.digger', click() { turns++; } });
+    const tap = () => { at.send('pointerdown', [0, 0]); at.send('pointerup', [0, 0]); return turns; }; // 8ms ずつ進む
+    scrolled({ timeStamp: 0, target: { contains: () => false } });
+    assert.equal(tap(), 1, '札の列が流れていても、効く');
+    const page = { contains: () => true };
+    scrolled({ timeStamp: 16, target: page });
+    for (let n = 0; n < 11; n++) at.send('pointermove', [0, 0]);
+    assert.equal(tap(), upright ? 2 : 1, '流れてから 96ms');
+    assert.equal(tap(), upright ? 3 : 2, '流れてから 112ms');
+    at.send('pointerdown', [0, 0]); scrolled({ timeStamp: 150, target: page }); at.send('pointerup', [0, 0]);
+    assert.equal(turns, upright ? 4 : 2, '描画が遅れて、流れた知らせが触れたあとに届く');
+  }
+});
+
+test('遅れて来た click は、次の指が触れたあとでも、2 度目の切り替えにならない', () => {
+  const at = crate(true);
+  let turns = 0;
+  Object.assign(at.el, { on: '.digger', click() { turns++; } });
+  at.el.addEventListener('click', (e) => { if (!e.cancelBubble) turns++; });
+  at.send('pointerdown', [0, 0], 1); at.send('pointerup', [0, 0], 1);
+  at.send('pointerdown', [0, 0], 3); at.send('click', [0, 0], 1);
+  assert.equal(turns, 1);
+  at.send('pointerup', [0, 0], 3); at.send('pointerdown', [0, 0], 3); at.send('click', [0, 0], 3);
+  assert.equal(turns, 3, '同じ番号で押し直した click は届く');
+  at.send('pointerup', [0, 0], 3); at.send('click', [0, 0], -1);
+  assert.equal(turns, 4, 'click に指の番号を付けないブラウザでも、2 度は切り替えない');
+  const click = new Event('click', { cancelable: true });
+  at.page.find(([type]) => type === 'click')![1](Object.assign(click, { pointerId: 3, detail: 1 }));
+  assert.ok(click.defaultPrevented, 'ページがそろって、隣の棚の上に落ちた click も捨てる');
 });
 
 // ---------- 3D の棚

@@ -161,12 +161,14 @@ class Tab:
         self.browser = None
         self.start(args)
 
-    def start(self, args=()):
+    def start(self, args=(), touch=None):
+        """touch=True なら、指の使えるノート PC のつもりで開く"""
         if self.browser: self.browser.close()
         width, height = VIEWS[self.view]
-        self.touch = self.view != 'pc'
+        mobile = self.view != 'pc'
+        self.touch = mobile if touch is None else touch
         self.browser = self.play.chromium.launch(channel='chrome', headless=True, args=['--use-angle=d3d11', '--enable-gpu', *args])
-        self.context = self.browser.new_context(viewport={'width': width, 'height': height}, device_scale_factor=1 if self.view == 'pc' else 2, has_touch=self.touch, is_mobile=self.touch, locale='ja-JP', accept_downloads=True)
+        self.context = self.browser.new_context(viewport={'width': width, 'height': height}, device_scale_factor=1 if self.view == 'pc' else 2, has_touch=self.touch, is_mobile=mobile, locale='ja-JP', accept_downloads=True)
         self.context.route(lambda url: not url.startswith(self.base), self.answer)
         self.context.add_init_script("""
           // File のどこが切り出されたかを、読む前に控える
@@ -1257,6 +1259,41 @@ def flat(tab):
     tab.start()  # 次の場面のために、3D の使えるブラウザに戻す
 
 
+def released(tab, name):
+    """とても速い払いの直後でも、切り替えは 1 回押せば必ず効く。Chrome は、その 1 回の click を作らないことがある"""
+    page, crate = tab.page, '.hall[data-layout=crate] '
+    slider, digger = page.locator(crate + 'input[type=range]'), page.locator(crate + '.digger')
+    roll = lambda: page.evaluate("Math.round(document.querySelector('.halls').scrollTop)")
+    state = lambda: (digger.text_content(), int(slider.input_value()))
+    top, foot = (page.locator(crate + part).bounding_box()['y'] for part in ('', '.now'))
+    spot, fast = (VIEWS[tab.view][0] / 2, (top + foot) / 2), {'steps': 3, 'pace': 0.004}  # いちばん前のジャケットの上
+    def after(times, dx, dy, want):
+        for _ in range(times): swipe(tab, spot, dx, dy, **fast)
+        tab.rest(0.4); digger.tap(); tab.rest(0.5)
+        tab.check(state() == want, f'{name}: 速く {times} 回払ってすぐ押すと、1 回で「{want[0]}」になる', f'{state()} ≠ {want}')
+        if digger.text_content() != want[0]: digger.tap(); tab.rest(0.5)
+    for times in (1, 5):
+        slider.fill('40'); tab.rest(0.4)
+        after(times, -100, 0, ('スクロールに戻る', 40 + times))
+        after(times, 0, 100, ('縦でめくる', 40 + times * 2))
+        was = roll(); swipe(tab, spot, 0, -90); tab.rest(0.6)
+        tab.check(roll() > was + 40 and state()[1] == 40 + times * 2, f'{name}: そのまま縦に払うと、ページが流れて枚数は変わらない', f'{was} → {roll()}、{state()}')
+        page.evaluate('document.activeElement.blur()'); page.keyboard.press('2'); tab.rest(1)
+    # 流れているページを、ちょうどボタンの上で止める。止めただけで、押したことにはしない
+    page.evaluate("""() => { const halls = document.querySelector('.halls'); halls.scrollTop = halls.querySelector('.hall[data-layout=crate]').offsetTop - halls.clientHeight * 0.6;
+      addEventListener('pointerup', (e) => { window.on_ = e.target.className; }, true); }"""); tab.rest(0.5)
+    was = roll(); swipe(tab, (VIEWS[tab.view][0] * 0.7, VIEWS[tab.view][1] * 0.8), 0, -100, steps=4, pace=0.01); tab.rest(0.05)
+    at = digger.bounding_box(); page.touchscreen.tap(at['x'] + 30, at['y'] + 22); tab.rest(0.5)
+    is_ = (page.evaluate('on_'), digger.text_content()); tab.check(is_ == ('digger', '縦でめくる') and roll() > was + 60, f'{name}: 流れているページをボタンの上で止めても、「縦でめくる」に入らない', f'{is_}、{was} → {roll()}')
+    page.evaluate('document.activeElement.blur()'); page.keyboard.press('2'); tab.rest(1)
+    # 払ったあとのキーボードでも、1 回で 1 度だけ替わる
+    digger.focus()
+    for key, want in (('Enter', 'スクロールに戻る'), ('Space', '縦でめくる')):
+        page.keyboard.press(key); tab.rest(0.4)
+        tab.check(digger.text_content() == want, f'{name}: {key} で「{want}」になる', digger.text_content())
+    page.evaluate('document.activeElement.blur()')
+
+
 def flips(tab, name):
     """クレートを指で 1 枚ずつめくる。ふだんは横の払いだけ、「縦でめくる」のあいだは縦の払いでも"""
     page, crate = tab.page, '.hall[data-layout=crate] '
@@ -1352,9 +1389,8 @@ def flips(tab, name):
     def dig():
         digger.tap(); tab.rest(0.6)
         tab.check(digger.text_content() == 'スクロールに戻る', f'{name}: 「縦でめくる」が入る')
-    # 3D では、速い払いの直後でも 1 回で戻れる。平面では、払った本を描き直して指の下の部品が入れ替わるので、Chrome が最初の 1 回を捨てることがある
-    if name == '平面': swipe(tab, middle, 0, 60); tab.rest(0.4)
     digger.tap(); freed('「スクロールに戻る」を押す')
+    released(tab, name)
     dig(); page.keyboard.press('Escape'); freed('Esc を押す')
     dig(); tab.go('study'); tab.go('record'); tab.rest(0.6); freed('書斎へ行って戻る')
     dig(); page.locator(crate + '.modes').get_by_text('ウォール', exact=True).tap(); tab.rest(1.2); at_crate(); freed('ほかの棚へ飛んで戻る')
@@ -1397,6 +1433,9 @@ def flip(tab):
         tab.start(args); tab.page.evaluate(count)
         tab.go('record'); tab.rest(1.5)
         flips(tab, name)
+        if tab.view == 'pc':
+            tab.start(args, touch=True); tab.go('record'); tab.rest(1.5); tab.page.keyboard.press('2'); tab.rest(1)
+            released(tab, name)
     tab.start()
 
 
