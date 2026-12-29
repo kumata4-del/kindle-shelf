@@ -77,13 +77,6 @@ export class RecordView {
     fav: (at) => { this.now = at; this.toggleFav(); },
     jump: (id) => this.jump(id),
     clear: () => this.host.clear(),
-    flip: (at, way) => {
-      if (this.mode !== 'shelf') return;
-      const was = at.item?.id; // レコードが戻る途中は、並べ直して番号がずれるので、本で比べる
-      this.go(at.index + way, at);
-      if (at.item?.id !== was) this.sound.cue('flip');
-    },
-    dig: (on) => this.dig(on),
   }));
   private readonly page = h('div', { class: 'halls' }, ...this.sections.map(({ el }) => el));
   private readonly crate = this.sections.find(({ id }) => id === 'crate')!;
@@ -159,6 +152,7 @@ export class RecordView {
           onBox: (step, exact) => this.slideBox(step, exact),
           onAisle: (from, pitch) => this.placeTabs(from, pitch),
           onPlayRequest: (index) => this.start(index, at),
+          onFlip: () => this.rustle(),
         };
       },
       onDeckToggle: () => this.turn(!this.playing),
@@ -169,7 +163,7 @@ export class RecordView {
     const made = createStage(this.glass, this.page, byMode(this.sections, ({ canvas }) => canvas), { theme: this.light(), deck: prefs.deck, reducedMotion }, events);
     this.flat = !made;
     const player = h('div', { class: 'flat' });
-    this.stage = made ?? new FlatStage(byMode(this.sections, ({ art }) => art), player, events);
+    this.stage = made ?? new FlatStage(byMode(this.sections, ({ art }) => art), player, events, reducedMotion);
     this.el.classList.toggle('no-3d', this.flat);
     this.decks.hidden = this.flat;
     if (this.flat) {
@@ -215,7 +209,7 @@ export class RecordView {
     addEventListener('change', ({ target }) => { if (byPointer && !outside(target) && target instanceof HTMLSelectElement) target.blur(); });
     // 最初の操作で音の準備を済ませ、1 枚目の盤から音が間に合うようにする
     const ready = () => { if (this.live && navigator.userActivation?.isActive) this.sound.unlock(); };
-    for (const type of ['pointerdown', 'pointerup', 'click', 'keydown']) addEventListener(type, ready, true); // 払うだけでは click が来ない
+    for (const type of ['pointerdown', 'pointerup', 'click', 'keydown']) addEventListener(type, ready, true); // 引いてめくるだけでは click が来ない
   }
 
   // ---------- main.ts から
@@ -291,7 +285,6 @@ export class RecordView {
   pause(): void {
     if (!this.live) return; // 書斎にいるまま、もう一度タブを押した
     this.saveMemo();
-    this.dig(false);
     this.wasDown = this.side.running;
     this.hold();
     this.sound.hush();
@@ -563,6 +556,13 @@ export class RecordView {
   }
 
   // ---------- 読書タイマーと BGM
+  private rustled = 0;
+  /** クレートで 1 枚めくれた音。速く滑っているあいだは間引く */
+  private rustle(): void {
+    if (performance.now() - this.rustled < 70) return;
+    this.rustled = performance.now();
+    this.sound.cue('flip');
+  }
   /** 針の上げ下ろし。時計と曲は、針に合わせて動く */
   private cue(name: CueName): void {
     this.sound.cue(name);
@@ -669,20 +669,9 @@ export class RecordView {
   /** ページを流して、その区画を画面にそろえる */
   private jump(id: ModeId, behavior: ScrollBehavior = reducedMotion ? 'instant' : 'smooth'): void {
     const { el, play } = this.sections.find((section) => section.id === id)!;
-    if (id !== 'crate') this.dig(false);
     // 離れる区画のボタンにフォーカスを残すと、次の Enter が、見えないそのボタンを押す
     if (document.activeElement?.closest('.hall') && !el.contains(document.activeElement)) play.focus({ preventScroll: true });
     el.scrollIntoView({ block: 'start', behavior });
-  }
-  /** ページの、クレートがぴったりそろう所からのずれ (px) */
-  private get drift(): number { return Math.abs(this.page.scrollTop - this.edge(this.crate)); }
-  /** 「縦でめくる」を始めてから、いちばんそろったときのずれ */
-  private nearest = 0;
-  /** クレートを画面に合わせて、縦の払いでもめくれるようにする。そこからページを流すと終わる */
-  private dig(on: boolean): void {
-    this.nearest = this.drift;
-    this.crate.dig(on);
-    if (on) this.jump('crate');
   }
   /** 区画の上端から測った、画面の位置（区画の高さに対する割合）。画面の形が変わっても、同じ所を見続ける */
   private at = 0;
@@ -691,8 +680,6 @@ export class RecordView {
     const { scrollTop, clientHeight } = this.page, middle = scrollTop + clientHeight / 2;
     this.now = this.sections.findLast(({ el }) => el.offsetTop <= middle) ?? this.sections[0];
     this.at = (scrollTop - this.edge(this.now)) / this.now.el.offsetHeight;
-    this.nearest = Math.min(this.nearest, this.drift);
-    if (this.crate.digging && this.drift > this.nearest + 20) this.dig(false); // ボタンが上の帯に隠れる前に
     document.body.toggleAttribute('data-scrolled', scrollTop > 4);
   }
   private showDecks(): void {
@@ -741,7 +728,7 @@ export class RecordView {
     if (event.key === 'Escape') {
       // 検索欄の既定動作（input を伴わずに文字だけ消える）を止め、結果を残したまま欄を出る
       if (on.matches('input:not([type=range]), textarea, select')) { event.preventDefault(); on.blur(); }
-      else if (!event.repeat) this.mode === 'deck' ? this.eject() : this.dig(false);
+      else if (!event.repeat) this.eject();
       return;
     }
     if (on.matches('input:not([type=range]), textarea, select')) return;

@@ -3,7 +3,8 @@ import { Box3, Color, Frustum, Matrix4, PerspectiveCamera, Raycaster, Vector2, V
 import type { ModeId } from '../core/prefs.ts';
 import type { Item } from '../core/types.ts';
 import type { Covers } from './covers.ts';
-import { AISLE, CRATE, RING, WALL, apart, layoutOf, mod, ringed, standing, wallRows, wallShot, wallY, type Rect } from './layouts.ts';
+import { onPull } from './flick.ts';
+import { AISLE, CRATE, RING, WALL, apart, layoutOf, mod, pileOf, ringed, standing, wallRows, wallShot, wallY, type Rect } from './layouts.ts';
 import { FOV } from './shared.ts';
 import { createShelf, type Box, type Lane, type Placed } from './shelf.ts';
 
@@ -59,6 +60,8 @@ export interface HallEvents {
   /** 木箱の通路が動いた。at=正面の箱（小数可）、pitch=箱の間隔 (px) */
   onAisle(at: number, pitch: number): void;
   onPlayRequest(index: number): void;
+  /** クレートで、手で引いた束が 1 枚めくれた */
+  onFlip(): void;
 }
 /** 4 つの区画で分け合うもの */
 export interface Studio {
@@ -77,7 +80,7 @@ export interface Studio {
 interface Drag { id: number; x: number; y: number; pos: number; moved: boolean; caught: boolean; aside: boolean; samples: [time: number, at: number][] }
 
 export type Hall = ReturnType<typeof createHall>;
-export function createHall(name: ModeId, canvas: HTMLCanvasElement, studio: Studio, { onIndex, onBox, onAisle, onPlayRequest }: HallEvents) {
+export function createHall(name: ModeId, canvas: HTMLCanvasElement, studio: Studio, { onIndex, onBox, onAisle, onPlayRequest, onFlip }: HallEvents) {
   const { size, covers, reducedMotion } = studio;
   const form = layoutOf(name), wall = name === 'wall', crated = name === 'crate';
   const pen = canvas.getContext('2d', { alpha: false })!;
@@ -94,6 +97,7 @@ export function createHall(name: ModeId, canvas: HTMLCanvasElement, studio: Stud
   let index = 0;
   let bias = 0; // ウォールで選んでいる列の、中央からのずれ。流しても選択はその場所に留まる
   let out = false; // 選んでいる 1 枚が、ターンテーブルへ出ている
+  let byHand = false, passed = 0; // 手で引いて動かしているか（離したあとの滑りも含む）と、いちばん手前に来ている本
   // 木箱の通路。at=正面に来ている箱（小数可）、goal=いま見ている箱、v=速さ（箱/秒）、lit=指した箱、on=いまも指しているか、glow=その明るさ
   const aisle: Lane & { v: number; on: boolean } = { at: 0, goal: 0, v: 0, lit: null, on: false, glow: 0, names: [''], frustum: new Frustum() };
   const lamp = { x: 0, y: wallY(0, 1), k: 1 }; // ウォールの選んでいる 1 枚を照らす灯り
@@ -125,10 +129,12 @@ export function createHall(name: ModeId, canvas: HTMLCanvasElement, studio: Stud
   }
   /** 選んでいる本が中央に来る位置へ、動きを付けずに合わせる */
   function center(): void {
+    byHand = false;
     pos = target = within(colOf(index));
     choose(index);
   }
   function setTarget(t: number): void {
+    byHand = true;
     const n = Math.round(t), to = studio.coming(hall) && !wall ? items[n] : undefined;
     studio.finishClosing(); // 記録の変更が並びに反映されると、番号がずれることがある。向かう先は本で探し直す
     const at = to ? items.findIndex(({ id }) => id === to.id) : -1; // 記録を変えた本は、別の値に置き換わっている
@@ -152,6 +158,7 @@ export function createHall(name: ModeId, canvas: HTMLCanvasElement, studio: Stud
   }
   function goTo(i: number, instant = false): void {
     studio.finishClosing(); // 並びが変わりうるので、番号を確かめるより先に
+    byHand = false;
     setHover(null);
     i = clamp(Math.round(i), 0, last());
     // ウォールで既に見えている本なら、棚は動かさず灯りだけを移す
@@ -202,22 +209,34 @@ export function createHall(name: ModeId, canvas: HTMLCanvasElement, studio: Stud
     return best;
   }
 
-  // ---------- 指とマウス。縦の動きはページのもの。棚が受けるのは、横の動きと、押した・指した場所だけ ----------
+  // ---------- 指とマウス。縦の動きはページのもの（クレートの束の上で触れた指だけは別。flick.ts）。棚が受けるのは、横の動きと、押した・指した場所だけ ----------
   const ray = new Raycaster();
   const point = new Vector2();
   let drag: Drag | null = null;
   let tapped = false; // 直前の操作が、引きずらずに離したものか
+  const press = new Vector2();
   let snap = 0;
-  const aim = (e: MouseEvent) => {
-    const from = studio.coming(hall) ?? { canvas, camera };
+  const aim = (e: MouseEvent, from: { canvas: HTMLCanvasElement; camera: PerspectiveCamera } = studio.coming(hall) ?? { canvas, camera }) => {
     const r = from.canvas.getBoundingClientRect();
     point.set(((e.clientX - r.left) / r.width) * 2 - 1, 1 - ((e.clientY - r.top) / r.height) * 2);
     ray.setFromCamera(point, from.camera);
   };
+  if (crated) onPull(canvas, {
+    on(e) {
+      if (e.pointerType === 'mouse' || !items.length) return false;
+      aim(e, { canvas, camera }); // 盤が戻る途中でも、箱が滑ってくる途中でも、束が収まる場所で見分ける
+      return pileOf(index, last() - index).some((pile) => ray.ray.intersectsBox(pile));
+    },
+    get at() { return pos; },
+    get last() { return last(); },
+    pull(to) { setTarget(to); pos = target; touch(); },
+    drop: settle,
+  });
   addEventListener('pointerdown', () => { tapped = false; }, true); // 長押しのあとは click が来ない。残った印で、小窓を閉じるタップを棚に効かせない
   canvas.addEventListener('pointerdown', (e) => {
     if (e.button || drag) return;
-    if (crated && e.pointerType !== 'mouse') { tapped = true; return; } // クレートを払う指は、区画が受けて 1 枚ずつめくる（flick.ts）。ここで受けるのは、押したときだけ
+    press.set(e.clientX, e.clientY);
+    if (crated && e.pointerType !== 'mouse') { tapped = true; return; } // クレートの指の動きは flick.ts が受ける。ここで受けるのは、押したときだけ
     drag = { id: e.pointerId, x: e.clientX, y: e.clientY, pos, moved: false, caught: false, aside: false, samples: [[e.timeStamp, pos]] };
     // 流れているウォールは、触れたら止まる。止めただけの指で本を開かない
     if (wall && Math.abs(target - pos) > 0.3) { drag.caught = true; setTarget(pos); }
@@ -278,6 +297,7 @@ export function createHall(name: ModeId, canvas: HTMLCanvasElement, studio: Stud
   canvas.addEventListener('click', (e) => {
     if (!tapped) return;
     tapped = false; // 押し始めを受け取っていない click（小窓を閉じただけのタップ）では動かさない
+    if (Math.hypot(e.clientX - press.x, e.clientY - press.y) >= 20) return; // 引きずったあとにも click を送るペンがある
     aim(e);
     const i = shelf.pick(ray, studio.coming(hall)?.object);
     const it = i === null ? undefined : items[i];
@@ -416,6 +436,7 @@ export function createHall(name: ModeId, canvas: HTMLCanvasElement, studio: Stud
       const { projectionMatrix, matrixWorldInverse } = from ?? camera;
       if (crated) aisle.frustum.setFromProjectionMatrix(tmpM.multiplyMatrices(projectionMatrix, matrixWorldInverse));
       shelf.layout(pos, dt, aisle, hall.seen);
+      if (crated && passed !== (passed = Math.round(pos)) && byHand) onFlip();
       hall.dirty = false;
       return true;
     },

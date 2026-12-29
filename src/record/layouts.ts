@@ -1,6 +1,6 @@
 // 魅せ方 4 種の寸法。並べ方・カメラ・指の動きとの対応を、魅せ方ごとに 1 か所で決める
 // 棚の位置 pos の単位は、フロー・クレート・リングが「冊」、ウォールが「列」
-import { Vector3, type Quaternion } from 'three';
+import { Box3, Vector3, type Quaternion } from 'three';
 import type { ModeId } from '../core/prefs.ts';
 import { CASE, CRATE_GAP, WALL_Z } from './shared.ts';
 
@@ -78,7 +78,7 @@ const LAYOUT: Record<ModeId, Layout> = {
     reach: () => [PILE + 1, 12],
     // 横持ちのスマホでは箱の手前を画面の外へ送り、ジャケットを大きく見せる。箱の名札は見えなくなるので、下の札が代わりをする（style.css）
     shot: (rect) => ({ w: 2.7, max: 215, elevation: 0.5, ...(rect.h < 300 && rect.w > rect.h * 2.5 ? { h: 3.5, at: new Vector3(0, 1.12, 0.5) } : { h: 4.05, at: new Vector3(0, 0.92, 0.6) }) }),
-    drag: (_dx, dy, ppu) => dy / (ppu * 0.5), // マウスだけ。横に引けば隣の箱へ（hall.ts）。指の払いは flick.ts
+    drag: (_dx, dy, ppu) => dy / (ppu * 0.5), // マウスだけ。横に引けば隣の箱へ（hall.ts）。指は flick.ts
     pull: new Vector3(0, 0.85, 0.5),
     arc: 0.9,
     mirror: false,
@@ -136,6 +136,12 @@ const LAYOUT: Record<ModeId, Layout> = {
     react(o, d, hover) { const front = 1 - smooth(Math.min(1, Math.abs(d))); o.peek += hover * front; o.shade += hover * 0.15 * (1 - front); },
   },
 };
+/** クレートの束が占める場所。立っている本（奥に after 枚）と、手前へ倒した山（before 枚）の、箱の前の板に隠れない所 */
+export function pileOf(before: number, after: number): Box3[] {
+  const standing = new Box3(new Vector3(-S, CRATE.floor, CRATE.z - Math.min(12, after) * 0.29 - 0.45), new Vector3(S, 2.3, CRATE.z + 0.1));
+  const fallen = new Box3(new Vector3(-S, CRATE.lip, CRATE.z), new Vector3(S, 1, CRATE.front));
+  return before ? [standing, fallen] : [standing];
+}
 export const layoutOf = (name: ModeId): Layout => LAYOUT[name];
 
 export const wallY = (row: number, rows: number): number => WALL.base + (rows - 1 - row) * WALL.gapY;
