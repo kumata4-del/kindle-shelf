@@ -1,5 +1,5 @@
 import type { Book, Note, Shelf } from './types.ts';
-import { bare } from './text.ts';
+import { bare, isAsin } from './text.ts';
 
 export interface Library {
   books: Book[];
@@ -135,6 +135,9 @@ export function fill(known: Book, book: Partial<Book>): Book | undefined {
   }
   if (!known.kinds?.length && book.kinds?.length) gaps.kinds = book.kinds;
   if (!known.ndc && book.ndc !== undefined && book.ndc !== known.ndc) gaps.ndc = book.ndc;
+  // 番号の無い一覧から先に入った本。あとから分かった番号は、Kindle で開くために控える。id は記録の目印なので替えない
+  const asin = book.asin ?? book.id;
+  if (!numbered(known) && !known.asin && asin && isAsin(asin)) gaps.asin = asin;
   for (const key of ['pages', 'added'] as const) if (!known[key] && book[key]) gaps[key] = book[key];
   for (const key of ['yomi', 'authorYomi'] as const) if (!known[key] && book[key]) gaps[key] = book[key];
   return Object.keys(gaps).length ? { ...known, ...gaps } : undefined;

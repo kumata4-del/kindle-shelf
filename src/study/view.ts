@@ -1,9 +1,11 @@
 import { prefs, ZOOM } from '../core/prefs.ts';
 import { genreName, type Item } from '../core/types.ts';
+import { dress } from '../cover/look.ts';
 import { paint } from '../cover/view.ts';
 import { h, icon } from '../ui/dom.ts';
-import { arrange, visibleRows, type Arrangement, type Row } from './layout.ts';
+import { arrange, visibleRows, type Arrangement, type Placed, type Row } from './layout.ts';
 import { bookElement, pagesText } from './spine.ts';
+import { placeTag } from './tag.ts';
 
 const MARGIN = 420; // 画面の上下に、余分に作っておく高さ
 const SIDE = 360; // 横に流す棚で、左右に余分に作っておく幅
@@ -12,7 +14,8 @@ interface Mounted {
   row: Row;
   el: HTMLElement;
   run?: HTMLElement;
-  /** 横に流す棚で、いま作ってある本の範囲 */
+  /** いま作ってある本と、その範囲 */
+  shown: Placed[];
   range?: string;
 }
 
@@ -30,6 +33,8 @@ export class StudyView {
   private favorites = new Set<string>();
   private turning = new Set<string>();
   private current = '';
+  /** 差し札を添えている本 */
+  private tagged: HTMLElement = this.el;
   private width = 0;
   /** 横に流す棚で、本を並べられる幅 */
   private room = 0;
@@ -38,7 +43,7 @@ export class StudyView {
   private drawing = 0;
   private readonly onzoom: (zoom: number) => void;
 
-  constructor({ open, zoom, clear }: { open: (id: string) => void; zoom: (zoom: number) => void; clear: () => void }) {
+  constructor({ open, zoom, clear }: { open: (id: string, book: HTMLElement) => void; zoom: (zoom: number) => void; clear: () => void }) {
     this.onzoom = zoom;
     this.empty.append(h('p', {}, '条件に合う本がありません。'), h('button', { type: 'button', onclick: clear }, '絞り込みを解除'));
     this.el.append(h('div', { class: 'wall', 'aria-hidden': 'true' }), this.shelfCase, this.empty, this.tag);
@@ -47,9 +52,13 @@ export class StudyView {
       if (this.el.clientWidth && this.el.clientWidth !== this.width) this.relayout();
       else this.schedule();
     }).observe(this.el);
+    // 書体が遅れて届くと、差し札の幅が変わる
+    new ResizeObserver(() => this.settle()).observe(this.tag);
     this.el.addEventListener('click', ({ target }) => {
-      const id = (target as Element).closest<HTMLElement>('[data-id]')?.dataset.id;
-      if (id) open(id);
+      const book = (target as Element).closest<HTMLElement>('[data-id]');
+      if (!book) return;
+      this.tag.hidden = true;
+      open(book.dataset.id!, book);
     });
     this.el.addEventListener('keydown', (event) => this.key(event));
     this.el.addEventListener('focusin', ({ target }) => {
@@ -78,11 +87,39 @@ export class StudyView {
     this.turning.clear();
   }
 
-  /** 並びはそのままで、面陳の表紙だけを描き直す */
+  /** 見た目の変わらない記録が付いて、本の中身だけが新しくなった。棚は作り直さず、これから届く表紙を新しいほうで受ける */
+  renew(items: Item[]): void {
+    this.items = items;
+    const fresh = new Map(items.map((item) => [item.id, item]));
+    for (const { books } of this.map.rows) for (const book of books) book.item = fresh.get(book.item.id) ?? book.item;
+  }
+
+  /** 表紙が届いた。並びはそのままで、面陳の表紙を描き直し、背の色を拾いにいく */
   repaint(ids: ReadonlySet<string>): void {
     for (const face of this.shelfCase.querySelectorAll<HTMLElement>('.face')) {
       const item = ids.has(face.dataset.id!) && this.items.find(({ id }) => id === face.dataset.id);
       if (item) void paint(face.querySelector('canvas')!, item);
+    }
+    if (this.el.isConnected) this.dress();
+  }
+
+  /** いま作ってある背に、本物の表紙の色を頼む。画面に見えている段が先 */
+  private dress(): void {
+    const [top, end] = [this.top, this.top + this.el.clientHeight];
+    const rows = [...this.mounted.values()];
+    const seen = ({ row }: Mounted) => row.y < end && row.y + row.height > top;
+    const spines = [...rows.filter(seen), ...rows.filter((one) => !seen(one))].flatMap(({ shown }) => shown).filter(({ face }) => !face);
+    dress(spines.map(({ item }) => item), (ids) => this.recolor(ids));
+  }
+
+  /** 色の付いた背を、その場で着せ替える。要素は替えないので、選んでいる本も、触れている本も変わらない */
+  private recolor(ids: ReadonlySet<string>): void {
+    for (const { run, shown } of this.mounted.values()) for (const book of shown) {
+      if (book.face || !ids.has(book.item.id)) continue;
+      const [old, fresh] = [run!.querySelector<HTMLElement>(`[data-id="${CSS.escape(book.item.id)}"]`)!, bookElement(book, prefs.zoom)];
+      old.className = fresh.className;
+      old.style.cssText = fresh.style.cssText;
+      old.replaceChildren(...fresh.childNodes);
     }
   }
 
@@ -167,8 +204,11 @@ export class StudyView {
       el.remove();
       this.mounted.delete(key);
     }
-    for (const row of this.map.rows.slice(first, last)) if (!this.mounted.has(row.key)) this.mount(row);
+    const fresh = this.map.rows.slice(first, last).filter(({ key }) => !this.mounted.has(key));
+    for (const row of fresh) this.mount(row);
     this.reach();
+    this.settle();
+    if (fresh.length) this.dress();
   }
 
   /** Tab で棚に入れるよう、いま作ってある本のうち必ず 1 冊を止まる先にする */
@@ -195,30 +235,30 @@ export class StudyView {
           h('button', { type: 'button', 'aria-label': `${name}の棚を右へ`, onclick: step(1) }, icon('next'))));
       }
       this.shelfCase.append(el);
-      this.mounted.set(row.key, { row, el });
+      this.mounted.set(row.key, { row, el, shown: [] });
       return;
     }
     const run = h('div', { class: 'run', style: this.swipe ? `width:${row.width}px` : '' });
     const books = h('div', { class: this.swipe ? 'books swipe' : 'books' }, run);
     const el = h('section', { class: 'shelf-row', style, 'aria-label': row.plates.length ? `${row.plates.map(({ genre }) => genreName(genre)).join('と')}の棚` : '本棚' }, books);
     if (row.split) el.append(h('div', { class: 'split', style: `--x:${row.split}px` }));
-    const mounted: Mounted = { row, el, run };
+    const mounted: Mounted = { row, el, run, shown: [] };
     this.shelfCase.append(el);
     this.mounted.set(row.key, mounted);
     if (this.swipe) {
       books.scrollLeft = this.offsets.get(row.key) ?? 0;
       books.addEventListener('scroll', () => {
         this.offsets.set(row.key, books.scrollLeft);
-        this.tag.hidden = true;
-        this.fill(mounted, books);
+        if (this.fill(mounted, books)) this.dress();
         this.reach();
+        this.settle();
       }, { passive: true });
     }
     this.fill(mounted, books);
   }
 
-  /** 段に本を置く。横に流す棚では、見えるあたりだけ */
-  private fill(mounted: Mounted, books: HTMLElement): void {
+  /** 段に本を置く。横に流す棚では、見えるあたりだけ。置き直したら true */
+  private fill(mounted: Mounted, books: HTMLElement): boolean {
     const { row, run } = mounted;
     let list = row.books;
     if (this.swipe) {
@@ -228,16 +268,19 @@ export class StudyView {
       list = list.slice(Math.max(0, first), end < 0 ? undefined : end);
     }
     const range = `${list[0]?.item.id}/${list.length}`;
-    if (range === mounted.range) return;
+    if (range === mounted.range) return false;
     mounted.range = range;
+    mounted.shown = list;
     const had = new Map([...run!.children].map((el) => [(el as HTMLElement).dataset.id!, el]));
     run!.replaceChildren(...list.map((book) => {
       const { id } = book.item;
       const el = (had.get(id) as HTMLElement | undefined) ?? bookElement(book, prefs.zoom);
       el.tabIndex = id === (this.current || this.items[0]?.id) ? 0 : -1;
       if (this.turning.has(id)) el.classList.add('turning');
+      if (id === this.el.dataset.taken) el.toggleAttribute('data-away', true); // 手に取っているあいだに棚を作り直しても、隙間を残す
       return el;
     }));
+    return true;
   }
 
   private focusOn(book: HTMLElement): void {
@@ -252,13 +295,24 @@ export class StudyView {
     const item = this.items.find(({ id }) => id === book.dataset.id);
     if (!item) return;
     this.tag.replaceChildren(h('b', {}, item.title), h('span', {}, item.author), h('span', {}, item.pages ? pagesText(item) : 'ページ数 未取得（編集可）'));
+    this.tag.classList.toggle('long', item.title.length > 90); // 長い書名は、低い画面でも全文が入るように幅を広げる
     this.tag.hidden = false;
-    const [frame, at] = [this.el.getBoundingClientRect(), book.getBoundingClientRect()];
-    const half = this.tag.offsetWidth / 2;
-    const x = Math.min(frame.width - half - 8, Math.max(half + 8, at.left - frame.left + at.width / 2));
-    const above = at.top - frame.top > this.tag.offsetHeight + 24;
-    this.tag.style.left = `${x}px`;
-    this.tag.style.top = `${this.el.scrollTop + (above ? at.top - frame.top - this.tag.offsetHeight - 18 : at.bottom - frame.top + 10)}px`;
+    this.tagged = book;
+    this.settle();
+  }
+  /** 札を本に添え直す。棚が流れて、本が見えなくなったら消す */
+  private settle(): void {
+    if (this.tag.hidden) return;
+    // 横に流す棚の本は、段の両脇の柱に隠れる
+    const [frame, row, at] = [this.el, this.tagged.closest('.books') ?? this.el, this.tagged].map((el) => el.getBoundingClientRect()) as [DOMRect, DOMRect, DOMRect];
+    if (!this.tagged.isConnected || at.bottom <= frame.top || at.top >= frame.bottom || at.right <= row.left || at.left >= row.right) {
+      this.tag.hidden = true;
+      return;
+    }
+    // 枠の幅には、右の流す棒を入れない
+    const { left, top } = placeTag({ left: at.left - frame.left, top: at.top - frame.top, width: at.width, height: at.height }, this.tag.getBoundingClientRect(), { width: this.el.clientWidth, height: this.el.clientHeight });
+    this.tag.style.left = `${left}px`;
+    this.tag.style.top = `${this.el.scrollTop + top}px`;
   }
 
   private key(event: KeyboardEvent): void {
@@ -296,7 +350,7 @@ export class StudyView {
     if (this.swipe) {
       const { x, w } = row.books.find(({ item }) => item.id === id)!;
       if (x < books.scrollLeft + 40 || x + w > books.scrollLeft + books.clientWidth - 40) books.scrollLeft = x + w / 2 - books.clientWidth / 2;
-      this.fill(this.mounted.get(row.key)!, books);
+      if (this.fill(this.mounted.get(row.key)!, books)) this.dress();
     }
     return el.querySelector(`[data-id="${CSS.escape(id)}"]`);
   }

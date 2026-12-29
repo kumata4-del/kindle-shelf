@@ -206,11 +206,11 @@ test('一時停止・設定を切る・消去で止まり、届きかけの表�
   assert.deepEqual([art, misses, books], [[], [], []]);
 });
 
-test('版 1 の本棚を開くと、本・記録・棚・表紙を残したまま、足りない表だけが増える', async () => {
+for (const [version, more] of [[1, []], [2, ['art', 'misses']]] as const) test(`版 ${version} の本棚を開くと、本・記録・棚・表紙を残したまま、足りない表だけが増える`, async () => {
   const cover = jpeg('前からの画像');
   const old = await new Promise<IDBDatabase>((resolve) => {
-    const request = indexedDB.open('old', 1);
-    request.onupgradeneeded = () => { for (const table of ['books', 'notes', 'shelves', 'covers', 'meta']) request.result.createObjectStore(table, ['books', 'shelves'].includes(table) ? { keyPath: 'id' } : undefined); };
+    const request = indexedDB.open(`old${version}`, version);
+    request.onupgradeneeded = () => { for (const table of ['books', 'notes', 'shelves', 'covers', 'meta', ...more]) request.result.createObjectStore(table, ['books', 'shelves'].includes(table) ? { keyPath: 'id' } : undefined); };
     request.onsuccess = () => resolve(request.result);
   });
   const tx = old.transaction(['books', 'notes', 'shelves', 'covers', 'meta'], 'readwrite');
@@ -221,9 +221,9 @@ test('版 1 の本棚を開くと、本・記録・棚・表紙を残したま�
   tx.objectStore('meta').put(7, 'rev');
   await new Promise((resolve) => { tx.oncomplete = resolve; });
   old.close();
-  const db = await Database.open('old');
-  const { books, notes, shelves, rev, art } = await db.load();
-  assert.deepEqual([books.length, notes.get(asin(1))?.memo, shelves[0]?.name, rev, art], [1, '残ってほしいメモ', '棚', 7, []]);
+  const db = await Database.open(`old${version}`);
+  const { books, notes, shelves, rev, art, looks } = await db.load();
+  assert.deepEqual([books.length, notes.get(asin(1))?.memo, shelves[0]?.name, rev, art, looks.size], [1, '残ってほしいメモ', '棚', 7, [], 0]);
   assert.equal((await db.cover(asin(1)))?.size, cover.size);
   assert.equal(await db.keep(asin(1), jpeg('x')), true);
   assert.equal(await db.keep('B0NOWHERE0', jpeg('x')), false, '本棚に無い本の表紙はしまわない');

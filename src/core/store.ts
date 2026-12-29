@@ -4,7 +4,7 @@ import { Database, type Snapshot } from './db.ts';
 import { DEMO, demoLibrary } from './demo.ts';
 import { fill, planMerge, type Arrival, type Library, type Plan } from './merge.ts';
 import { toItem } from './query.ts';
-import { LoadError, WEB_COVER, type Book, type Item, type Note, type Shelf } from './types.ts';
+import { LoadError, WEB_COVER, type Book, type Item, type Look, type Note, type Shelf } from './types.ts';
 
 export type LibraryName = 'demo' | 'mine';
 /** ids があれば、その本の記録だけが変わった。無ければ全体が変わった */
@@ -52,6 +52,8 @@ export class Store {
   private art = new Map<string, Blob | null>();
   /** 探しても、本物の表紙が見つからなかった本 */
   private misses = new Set<string>();
+  /** 表紙から拾った背の色 */
+  private looks = new Map<string, Look>();
   /** 保存領域が使えないとき、開いていないほうの本棚を取っておく場所 */
   private readonly stash = new Map<LibraryName, Library & { images: Map<string, Blob>; art: Map<string, Blob | null>; misses: Set<string> }>();
   private rev = 0;
@@ -116,6 +118,7 @@ export class Store {
       this.images = kept?.images ?? new Map();
       this.art = kept?.art ?? new Map();
       this.misses = kept?.misses ?? new Set();
+      this.looks = new Map();
       const { books, notes, shelves }: Library = kept ?? (library === 'demo' ? demoLibrary() : { books: [], notes: new Map<string, Note>(), shelves: [] });
       this.take({ books, notes, shelves, rev: 0 });
       return false;
@@ -131,14 +134,15 @@ export class Store {
     throw new LoadError(message);
   }
 
-  /** 読んだ中身で、画面の本をすべて作り直す。art と misses が無ければ、いまのものを使い続ける */
-  private take({ books, notes, shelves, rev, art, misses }: Library & Pick<Snapshot, 'rev'> & Partial<Snapshot>): void {
+  /** 読んだ中身で、画面の本をすべて作り直す。art、misses、looks が無ければ、いまのものを使い続ける */
+  private take({ books, notes, shelves, rev, art, misses, looks }: Library & Pick<Snapshot, 'rev'> & Partial<Snapshot>): void {
     this.books = new Map(books.map((book) => [book.id, book]));
     this.notes = notes;
     this.shelves = shelves;
     this.rev = rev;
     if (art) this.art = new Map(art.map((id) => [id, null]));
     if (misses) this.misses = new Set(misses);
+    if (looks) this.looks = looks;
     this.items = books.map((book) => this.itemOf(book));
     this.byId = new Map(this.items.map((item) => [item.id, item]));
   }
@@ -350,6 +354,16 @@ export class Store {
   /** art なら自動の表紙、そうでなければ本人が選んだ画像 */
   async cover(id: string, art = false): Promise<Blob | undefined> {
     return (art ? this.art : this.images).get(id) ?? await this.db?.cover(id, art).catch(() => undefined);
+  }
+
+  // --- 表紙から拾った背の色（cover/look.ts が使う）。作り直せるので、しまえなくても知らせない
+  look({ id, image }: Item): Look | undefined {
+    const known = this.looks.get(id);
+    return image && known?.image === image ? known : undefined;
+  }
+  keepLooks(looks: ReadonlyMap<string, Look>): void {
+    for (const [id, look] of looks) this.looks.set(id, look);
+    void this.line(async () => this.db?.dress(looks)).catch(() => {});
   }
 
   // --- 自動で集める表紙（cover/real.ts が使う）。本人の記録には触れず、版も進めない

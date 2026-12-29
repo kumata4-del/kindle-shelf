@@ -23,11 +23,11 @@ test('docs/ は、いまのソースから通信なしで作り直したもの�
   }
 });
 
-test('docs/ から外へ出る先は、書誌と表紙を探す先と、取り寄せ方のリンクだけ', () => {
+test('docs/ から外へ出る先は、書誌と表紙を探す先と、取り寄せ方と Kindle を開くリンクだけ', () => {
   const html = readFileSync('docs/index.html', 'utf8');
   assert.match(html, /Content-Security-Policy/);
   assert.doesNotMatch(html, /(?:src|href)="(?:https?:)?\/\//, 'index.html が外部の部品を読み込んでいる');
-  const known = new Set(['api.openbd.jp', 'ci.nii.ac.jp', 'images-na.ssl-images-amazon.com', 'covers.openlibrary.org', 'archive.org', 'www.amazon.co.jp', 'www.w3.org']);
+  const known = new Set(['api.openbd.jp', 'ci.nii.ac.jp', 'images-na.ssl-images-amazon.com', 'covers.openlibrary.org', 'archive.org', 'www.amazon.co.jp', 'read.amazon.co.jp', 'www.w3.org']);
   // three の警告文などに含まれる説明ページの URL。読み込みには使われない
   const notes = /github\.com|threejs\.org|jcgt\.org|khronos\.org|blog\.selfshadow\.com|wikipedia\.org|discourse/;
   for (const name of files('docs').filter((file) => /\.(js|css|html|svg)$/.test(file))) {

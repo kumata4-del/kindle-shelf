@@ -17,7 +17,7 @@ import { acceptDrops, openData } from './ui/data.ts';
 import { openDetail } from './ui/detail.ts';
 import { choices, h, icon, options } from './ui/dom.ts';
 import { openGacha } from './ui/gacha.ts';
-import { closeAll, toast } from './ui/sheet.ts';
+import { closeAll, toast, topSheet } from './ui/sheet.ts';
 import { openShelves } from './ui/shelves.ts';
 
 document.title = BRAND.name;
@@ -128,7 +128,8 @@ const keepMemo = () => { if (document.activeElement instanceof HTMLTextAreaEleme
 addEventListener('beforeunload', keepMemo);
 document.addEventListener('visibilitychange', () => { if (document.hidden) keepMemo(); });
 
-const study = new StudyView({ open: openDetail, zoom: zoomTo, clear: clearFilters });
+// 小窓が開いているあいだに届いた続きのクリックで、同じ小窓を重ねない
+const study = new StudyView({ open: (id, book) => { if (!topSheet()) openDetail(id, book); }, zoom: zoomTo, clear: clearFilters });
 let record: RecordView | null = null;
 let items: Item[] = [];
 let all: Item[] = []; // ジャンルで絞る前。3D の棚は、ここからジャンルごとの箱を作る
@@ -153,7 +154,7 @@ async function show(view: 'study' | 'record', play = ''): Promise<void> {
     try {
       const { RecordView } = await import('./record/view.ts');
       if (!record) {
-        record = new RecordView({ top, open: openDetail, clear: clearFilters, closeTools: () => toggleTools(false) });
+        record = new RecordView({ top, open: (id) => openDetail(id), clear: clearFilters, closeTools: () => toggleTools(false) });
         top.prepend(record.back);
         search.parentElement!.before(record.decks);
         light.after(record.mute);
@@ -236,6 +237,7 @@ function refresh(moved = false, start = moved): void {
   const same = query.genre === shown && lookOf(all) === before;
   shown = query.genre;
   if (same) {
+    study.renew(items);
     if (prefs.view === 'record') record?.refresh(all);
     return;
   }

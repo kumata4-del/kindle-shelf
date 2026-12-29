@@ -6,8 +6,9 @@ import { coverCanvas, paint } from '../cover/view.ts';
 import { lookup, type Candidate } from '../core/lookup.ts';
 import { prefs } from '../core/prefs.ts';
 import { store } from '../core/store.ts';
-import { isDay, searchTitle, timeText, today } from '../core/text.ts';
+import { isDay, kindleUrl, searchTitle, timeText, today } from '../core/text.ts';
 import { GENRES, STATUSES, WEB_COVER, type GenreId, type Item, type Note } from '../core/types.ts';
+import { takeOut } from '../study/takeout.ts';
 import { actions } from './actions.ts';
 import { choices, h, icon, options, stars } from './dom.ts';
 import { newShelfForm, refreshToggles, shelfToggles } from './shelves.ts';
@@ -17,8 +18,16 @@ const revision = () => Date.now().toString(36) + Math.random().toString(36).slic
 const splitNames = (text: string) => text.split(/\s*[、,，;；]\s*/).map((name) => name.trim()).filter(Boolean);
 const dateText = (time: number) => new Date(time).toLocaleDateString('ja-JP', { timeZone: 'UTC' });
 
-/** 1 冊の詳細。どの欄も、変えたその場で保存される */
-export function openDetail(id: string): void {
+/** 「Kindle で読む」。押すまでは、どこにも通信しない */
+function readButton({ asin }: Item): HTMLElement {
+  const url = kindleUrl(asin);
+  if (url) return h('a', { class: 'button', href: url, target: '_blank', rel: 'noopener noreferrer' }, icon('book'), 'Kindle で読む');
+  const why = store.library === 'demo' ? 'デモ本のため Kindle は開きません（ご自身の Kindle.zip を取り込むと開けます）。' : 'この本には Kindle の番号（ASIN）が無いため、開けません。';
+  return h('button', { type: 'button', onclick: () => toast(why) }, icon('book'), 'Kindle で読む');
+}
+
+/** 1 冊の詳細。どの欄も、変えたその場で保存される。from は、書斎の棚から取り出した本。棚から表紙が飛んできて、読むほうへ進める */
+export function openDetail(id: string, from?: HTMLElement): void {
   const first = store.get(id);
   if (!first) return;
   let item: Item = first;
@@ -30,7 +39,7 @@ export function openDetail(id: string): void {
   const heart = h('button', { type: 'button', class: 'fav', onclick: () => void save({ fav: !item.fav }) }, icon('star'), h('span', {}, 'お気に入り'));
   const heading = h('p', { class: 'book-title' });
   const author = h('p', { class: 'book-author' });
-  const spin = h('button', { type: 'button', onclick: () => { closeAll(); actions.turntable(id); } }, icon('record'), 'ターンテーブルで眺める');
+  const next = from ? readButton(item) : h('button', { type: 'button', onclick: () => { closeAll(); actions.turntable(id); } }, icon('record'), 'ターンテーブルで眺める');
 
   // --- 読書の記録
   const status = choices('読書ステータス', STATUSES, item.status, (value) => void save({ status: value }));
@@ -220,6 +229,7 @@ export function openDetail(id: string): void {
   };
   listen();
 
+  let shelve = () => {};
   const { base } = paletteOf(item);
   openSheet({
     title: '本の詳細',
@@ -228,10 +238,11 @@ export function openDetail(id: string): void {
       flush();
       search?.abort();
       off();
+      shelve();
     },
     onreturn: listen,
     body: h('div', { class: 'detail-grid' },
-      h('div', { class: 'detail-cover', style: `--cloth:${base}` }, cover, heart, spin),
+      h('div', { class: 'detail-cover', style: `--cloth:${base}` }, cover, heart, next),
       h('div', { class: 'detail-main' },
         heading, author,
         h('div', { class: 'record' }, status, rating),
@@ -249,4 +260,5 @@ export function openDetail(id: string): void {
           store.library === 'mine' && seek, undo), // デモの本は実在しない。デモを見ているあいだは、どこにも聞かない
         item.added > 0 && h('p', { class: 'hint' }, `${dateText(item.added)} に入手`))),
   });
+  if (from) shelve = takeOut(from, cover, item);
 }

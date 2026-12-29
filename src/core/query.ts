@@ -45,6 +45,7 @@ export function toItem(book: Book, note: Note = {}): Item {
   const series = hash(seriesKey(book.title) + bare(book.authors[0] ?? ''));
   return {
     id: book.id,
+    asin: book.asin ?? book.id,
     title,
     authors,
     author,

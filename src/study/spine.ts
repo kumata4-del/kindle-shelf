@@ -1,3 +1,4 @@
+import { store } from '../core/store.ts';
 import { hash } from '../core/text.ts';
 import type { Item } from '../core/types.ts';
 import { contrast, mix, paletteOf } from '../cover/palette.ts';
@@ -7,6 +8,8 @@ import { h, icon } from '../ui/dom.ts';
 import { thickness, type Placed } from './layout.ts';
 
 const BINDINGS = ['cloth', 'label', 'jacket', 'band', 'ribs'] as const;
+/** 本物の表紙から色を拾った背の、上と下の飾り。同じシリーズでそろう */
+const TRIMS = ['rule', 'cap', 'mark'] as const;
 const PAPER = '#efe6d0';
 const INK = '#2a211b';
 
@@ -31,8 +34,9 @@ function halves(title: string): string[] {
 }
 
 function spine({ item, x, w, h: height }: Placed, zoom: number): HTMLElement {
-  const { base, ink, accent, dark } = paletteOf(item);
-  const kind = BINDINGS[hash(String(item.series), 9) % BINDINGS.length]!;
+  const look = store.look(item);
+  const { base, ink, accent, dark } = look ? { ...look, accent: look.band || look.base, dark: false } : paletteOf(item);
+  const kind = look ? `real ${TRIMS[hash(String(item.series), 9) % TRIMS.length]!}` : BINDINGS[hash(String(item.series), 9) % BINDINGS.length]!;
   const label = kind === 'label' && w >= 20;
   const binding = kind === 'label' && !label ? 'cloth' : kind; // 細い背には、紙の題箋を貼れない
   const edge = Math.round(height * 0.075);
@@ -42,7 +46,9 @@ function spine({ item, x, w, h: height }: Placed, zoom: number): HTMLElement {
   const spare = inside - Math.min(inside, long(item.title) * (w >= 32 ? 6 : 9.2));
   const authorRoom = Math.round(Math.min(height * 0.36, spare, Math.max(height * 0.2, long(item.author) * authorMax + 4)));
   const hasAuthor = Boolean(item.author) && w >= 15 && authorRoom >= Math.min(long(item.author) * 9 + 3, 40);
-  const room = inside - (hasAuthor ? authorRoom : 0);
+  // 著者名の入らない背でも、書名に掛からない分だけ、表紙の帯を巻く
+  const foot = hasAuthor ? authorRoom : look?.band ? Math.round(Math.max(0, Math.min(height * 0.16, spare))) : 0;
+  const room = inside - foot;
   const wide = Math.min(w * 0.58, 17 * Math.max(1, zoom));
   let size = typeSize(item.title, room, wide);
   // 1 行で小さくなりすぎる長い書名は、幅があれば 2 行に折る
@@ -60,10 +66,10 @@ function spine({ item, x, w, h: height }: Placed, zoom: number): HTMLElement {
   const gold = dark && contrast('#d9b36a', base) > 4 && hash(item.id, 2) % 3 === 0;
   return h('button', {
     type: 'button', class: `spine ${binding}`, 'data-id': item.id, tabindex: -1, 'aria-label': spoken(item),
-    style: `left:${x}px;width:${w}px;height:${height}px;--c:${base};--ink:${gold ? '#dcb872' : ink};--on:${label ? INK : gold ? '#dcb872' : ink};--accent:${accent};--edge:${edge}px;--cut:${hasAuthor ? authorRoom + edge + 3 : edge}px;--soft:${mix(base, ink, 0.24)};--paper:${PAPER}`,
+    style: `left:${x}px;width:${w}px;height:${height}px;--c:${base};--ink:${gold ? '#dcb872' : ink};--on:${label ? INK : gold ? '#dcb872' : ink};--accent:${accent};--edge:${edge}px;--cut:${foot ? foot + edge + 3 : edge}px;--soft:${mix(base, ink, 0.24)};--paper:${PAPER}${look ? `;--top:${look.top};--line:${look.line};--foot:${look.bandInk || ink}` : ''}`,
   },
   w >= 12 && h('span', { class: `spine-title${double ? ' two' : ''}${cut(item.title, size, room * (double ? 1.86 : 1))}`, style: `font-size:${size}px;height:${room}px` }, ...lines.flatMap((line, i) => (i ? [h('br', {}), line] : [line]))),
-  hasAuthor && h('span', { class: `spine-author${cut(item.author, authorSize, authorRoom)}`, style: `font-size:${authorSize}px;height:${authorRoom}px;${binding === 'jacket' ? `color:${contrast(accent, '#f3ead2') > contrast(accent, INK) ? '#f3ead2' : INK}` : ''}` }, item.author));
+  hasAuthor && h('span', { class: `spine-author${cut(item.author, authorSize, authorRoom)}`, style: `font-size:${authorSize}px;height:${authorRoom}px;${look ? 'color:var(--foot)' : binding === 'jacket' ? `color:${contrast(accent, '#f3ead2') > contrast(accent, INK) ? '#f3ead2' : INK}` : ''}` }, item.author));
 }
 
 function face({ item, x, w, h: height }: Placed, zoom: number): HTMLElement {

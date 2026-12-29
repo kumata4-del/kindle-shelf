@@ -85,6 +85,7 @@ def outside(url, cover):
         found = cover(re.search(r'/P/([A-Z0-9]+)', url)[1]) if callable(cover) else cover
         return ('image/jpeg', found) if found else ('image/gif', PIXEL)
     if 'covers.openlibrary.org' in url: return 'image/gif', PIXEL
+    if url == 'https://read.amazon.co.jp/?asin=B0TEST0007': return 'text/html', b'<title>reader</title>'
     return None
 
 
@@ -120,7 +121,7 @@ AUDIT = r"""() => {
       if (part && front(part, el)) texts.push({ el, ...part });
     }
   }
-  const boxes = [...root.querySelectorAll('button:not(.spine, .face, .card-front, .flat-jacket, .toast button), select, input:not([type=file]), textarea')]
+  const boxes = [...root.querySelectorAll('button:not(.spine, .face, .card-front, .flat-jacket, .toast button), a.button, select, input:not([type=file]), textarea')]
     .filter((el) => el.checkVisibility({ visibilityProperty: true })).flatMap((el) => { const part = seen(el.getBoundingClientRect(), el); return part && front(part, el) ? [{ el, ...part }] : []; });
   const cross = (list, what) => {
     for (let i = 0; i < list.length; i++) for (let j = i + 1; j < list.length; j++) {
@@ -271,7 +272,7 @@ class Tab:
 
 FLOW = '.hall[data-layout=flow] '
 SCENES = {}
-OWN = {'data', 'lookup', 'covers', 'crates', 'many'}  # 自分の本棚を開くか、再検索を押す場面。ほかは外部通信 0 件
+OWN = {'data', 'lookup', 'covers', 'crates', 'many', 'spines'}  # 自分の本棚を開くか、再検索を押す場面。ほかは外部通信 0 件
 def scene(run):
     SCENES[run.__name__] = run
     return run
@@ -1110,7 +1111,7 @@ def care(tab):
         # 小さいスマホの横向き。縦向きの決まりと横向きの決まりが、両方当たる幅
         page.set_viewport_size({'width': 667, 'height': 375})
         open_book(tab, '時計塔に四人いる'); tab.shot('small-detail', 0.4)
-        page.locator('dialog .detail-cover button').last.click(); page.locator('.liner').wait_for()
+        tab.close(); clear(tab); tab.go('record'); page.locator(FLOW + '.set').click(); page.locator('.liner').wait_for()
         tab.shot('small-turntable', 2)
         box = page.locator('.liner').bounding_box()
         tab.check(box['x'] < 40 and 260 < box['width'] < 360 and box['height'] > 220, '小さい横長でも、記録の欄は左側に高く出る', str(box))
@@ -1219,6 +1220,15 @@ def many(tab):
       return Math.round(performance.now() - from); }""", base64.b64encode(tab.cover).decode())
     print(f'  1,800 枚の表紙フォルダ: {took} ms')
     tab.check(0 < took < 6000, '1,800 枚の表紙フォルダがまとめて付く', f'{took} ms')
+    # 背の色を拾っている最中と、拾い終えたあとの滑らかさ
+    start, busy = time.time(), page.evaluate(smooth)
+    for _ in range(300):
+        if len(tab.store(['kindle-shelf-mine', 'looks'])) >= 1800: break
+        tab.rest(0.2)
+    took, real = time.time() - start, page.evaluate("(() => { const all = [...document.querySelectorAll('.study .spine')]; return [all.filter((el) => el.classList.contains('real')).length, all.length]; })()")
+    page.evaluate("document.querySelector('.study').scrollTop = 0"); after = page.evaluate(smooth)
+    print(f'  1,800 冊の背の色: {took:.1f} 秒、拾う最中の 95% {busy[1]} ms、拾ったあとの 95% {after[1]} ms、画面の背 {real}')
+    tab.check(took < 60 and real[0] > real[1] * 0.8 and max(busy[1], after[1]) < 60 + calm[1], '背の色を拾うあいだも、拾ったあとも滑らか', f'{took:.1f} 秒 {busy} {after} {real}')
     tab.shot('many-covers', 0.6)
     page.locator('.top .data').click()
     page.get_by_text('自分の本棚をすべて消す').click(); page.get_by_text('すべて消す', exact=True).click()
@@ -1710,6 +1720,299 @@ def crates(tab):
     at_crate(); tab.cover = None
     tab.check(len(names()) == 11, 'デモでは 10 ジャンルの箱がそろう', str(names()))
     tab.go('study')
+
+
+# どの本に触れても、差し札が画面から切れず、ほかの物の下にも隠れないか。棚を縦にも横にも終わりまで流して、全部の本を調べる
+TAGS = """async () => {
+  const study = document.querySelector('.study'), tag = document.querySelector('.tag'), bad = [], ids = new Set();
+  const frame = () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+  for (let top = 0; ; top += study.clientHeight * 0.6) {
+    for (let turn = 0, more = true; more; turn++) {
+    study.scrollTop = top; await frame();
+    const view = study.getBoundingClientRect(), rows = [...study.querySelectorAll('.books.swipe')].filter((el) => { const at = el.getBoundingClientRect(); return at.bottom > view.top && at.top < innerHeight; });
+    for (const row of rows) row.scrollLeft = turn * row.clientWidth * 0.7;
+    if (rows.length) await frame();
+    more = rows.some((row) => row.scrollLeft + row.clientWidth < row.scrollWidth - 1);
+    for (const book of study.querySelectorAll('[data-id]')) {
+      const box = book.getBoundingClientRect(), clip = book.closest('.books').getBoundingClientRect(); // 横に流す棚では、柱の裏の本に触れない
+      if (box.right < Math.max(4, clip.left + 1) || box.left > Math.min(innerWidth - 4, clip.right - 1) || box.bottom < view.top + 4 || box.top > innerHeight - 4) continue;
+      ids.add(book.dataset.id);
+      book.dispatchEvent(new PointerEvent('pointerover', { bubbles: true, pointerType: 'mouse' }));
+      if (tag.hidden) { bad.push(`${book.ariaLabel.slice(0, 16)} 札が出ない`); continue; }
+      const at = tag.getBoundingClientRect();
+      const out = [at.left < 0 && '左', at.right > study.clientWidth && '右', at.top < view.top && '上', at.bottom > innerHeight && '下', tag.scrollWidth > tag.clientWidth + 1 && '中の文字'].filter(Boolean);
+      tag.style.pointerEvents = 'auto';
+      for (const line of tag.children) { const text = document.createRange(); text.selectNodeContents(line); for (const one of text.getClientRects()) for (const x of [one.left + 2, one.right - 2]) { const hit = document.elementFromPoint(x, one.top + one.height / 2); if (hit && !tag.contains(hit)) out.push(`${hit.className} の下`); } }
+      tag.style.pointerEvents = '';
+      if (out.length) bad.push([book.ariaLabel.slice(0, 16), ...new Set(out)].join(' '));
+    }
+    for (const row of rows) if (!more) row.scrollLeft = 0;
+    }
+    if (top + study.clientHeight >= study.scrollHeight) break;
+  }
+  study.scrollTop = 0;
+  return [ids.size, bad]; }"""
+# 札を出したまま棚を流す。本に付いて動き、切れずに、本が見えなくなったら消えるか
+FOLLOW = """async () => {
+  const study = document.querySelector('.study'), tag = document.querySelector('.tag'), bad = []; let kept = 0;
+  const frame = () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+  study.scrollTop = 200; await frame();
+  const view = study.getBoundingClientRect(), mid = view.top + view.height / 2;
+  const book = [...study.querySelectorAll('[data-id]')].filter((el) => { const at = el.getBoundingClientRect(); return at.left > 0 && at.right < innerWidth; }).sort((a, b) => Math.abs(a.getBoundingClientRect().top - mid) - Math.abs(b.getBoundingClientRect().top - mid))[0];
+  for (const way of [1, -1]) {
+    study.scrollTop = 200; await frame();
+    book.dispatchEvent(new PointerEvent('pointerover', { bubbles: true, pointerType: 'mouse' }));
+    for (let n = 1; n < 40; n++) {
+      study.scrollTop = 200 + way * n * 25; await frame();
+      const at = tag.getBoundingClientRect(), on = book.isConnected ? book.getBoundingClientRect() : { top: 0, bottom: 0 };
+      if (tag.hidden) { if (on.bottom > view.top + 1 && on.top < innerHeight - 1) bad.push(`見えている本の札が消えた ${way * n * 25}`); break; }
+      kept++;
+      if (on.bottom <= view.top || on.top >= innerHeight) bad.push(`見えない本の札が残った ${way * n * 25}`);
+      if (at.top < view.top || at.bottom > innerHeight || at.left < 0 || at.right > study.clientWidth) bad.push(`切れた ${way * n * 25}: ${Math.round(at.top)}〜${Math.round(at.bottom)}`);
+    }
+  }
+  tag.hidden = true; study.scrollTop = 0; await frame();
+  return [kept, bad]; }"""
+LONG = ['架空の長い書名の本 ─ 世界を変えた十二の発明と、それを支えた名もなき職人たちの百年にわたる物語とその舞台裏のすべて、増補改訂版 上巻', 'ImaginaryHandbookOfExtraordinarilyLongTitlesWithoutAnySpaces Volume One']
+
+@scene
+def tags(tab):
+    """差し札が、画面のどの端でも切れない"""
+    page = tab.page
+    names = ('左の端',) if tab.view == 'phone' else ('左の端', '右の端')
+    for zoom in ('1', '1.6', '0.6'):
+        page.evaluate("(zoom) => { const was = JSON.parse(localStorage.getItem('kindle-shelf.prefs') ?? '{}'); localStorage.setItem('kindle-shelf.prefs', JSON.stringify({ deck: 'walnut', ...was, view: 'study', zoom: +zoom, guide: true })); }", zoom)
+        tab.reload(); page.wait_for_selector('.study .spine'); page.evaluate('document.fonts.ready')
+        tab.check(page.locator('.cover-chip').is_visible(), '隅の札が出ているところで確かめる')
+        seen, bad = page.evaluate(TAGS)
+        tab.check(seen == 112 and not bad, f'大きさ {zoom}: どの本の差し札も画面に収まる', f'{seen} 冊 {len(bad)} 件 {bad[:4]}')
+        kept, bad = page.evaluate(FOLLOW)
+        tab.check(kept > 4 and not bad, f'大きさ {zoom}: 棚を流しても、差し札は切れない', f'{kept} {bad[:3]}')
+        if zoom == '0.6': continue
+        # いちばん上の段の、両端の本
+        for name in names:
+            page.evaluate("""(at) => { const rows = [...document.querySelectorAll('.shelf-row')].sort((a, b) => a.offsetTop - b.offsetTop); [...rows[0].querySelectorAll('[data-id]')].at(at).dispatchEvent(new PointerEvent('pointerover', { bubbles: true, pointerType: 'mouse' })); }""", 0 if name == '左の端' else -1)
+            tab.shot(f'tag-{name}-{zoom}', 0.2)
+    page.evaluate("localStorage.setItem('kindle-shelf.prefs', JSON.stringify({ ...JSON.parse(localStorage.getItem('kindle-shelf.prefs')), zoom: 1, swipe: true }))")
+    tab.reload(); page.wait_for_selector('.study .spine')
+    # 横に流す棚を、キーボードで端まで進む。棚が流れても、選んだ本の札は出たまま
+    page.locator('.study [data-id][tabindex="0"]').first.focus(); lost = []
+    for n in range(11):
+        page.keyboard.press('ArrowRight'); tab.rest(0.06)
+        box, on = page.evaluate("(() => { const [tag, book, study] = [document.querySelector('.tag'), document.activeElement, document.querySelector('.study')].map((el) => el.getBoundingClientRect()); return [[tag.left, tag.top - study.top, tag.right, tag.bottom], [book.left, book.right]]; })()")
+        if not box[2] or box[0] < 0 or box[1] < 0 or box[2] > VIEWS[tab.view][0] or box[3] > VIEWS[tab.view][1] or on[0] < -1: lost.append([n, box, on])
+    tab.check(not lost, '矢印キーで進んでも、選んだ本の差し札が出る', str(lost[:3]))
+    page.evaluate("localStorage.setItem('kindle-shelf.prefs', JSON.stringify({ ...JSON.parse(localStorage.getItem('kindle-shelf.prefs')), swipe: null }))")
+    tab.reload(); page.wait_for_selector('.study .spine')
+
+
+# 棚から取り出す動きを、止めて測る。返すのは、はじめと終わりのずれ（px）、画面からはみ出した時刻、着いたあとの様子
+STATE = """() => ({ flying: document.querySelectorAll('.air').length, gaps: document.querySelectorAll('[data-away]').length, open: document.querySelectorAll('dialog[open]').length, hidden: [...document.querySelectorAll('.detail-cover canvas')].filter((el) => el.style.visibility).length })"""
+FLY = """(id) => {
+  const book = document.querySelector(`.study [data-id="${id}"]`), from = book.getBoundingClientRect();
+  book.focus({ preventScroll: true }); book.click();
+  const moves = document.getAnimations().filter((one) => one.constructor === Animation && one.effect.target?.closest('dialog'));
+  const seek = (t) => { for (const one of moves) { one.pause(); one.currentTime = t; } };
+  const off = (a, b) => Math.max(...['left', 'top', 'width', 'height'].map((side) => Math.abs(a[side] - b[side])));
+  const box = document.querySelector('.took'), cover = document.querySelector('.detail-cover canvas').getBoundingClientRect();
+  seek(0);
+  const start = Math.max(off(from, (box.querySelector('.spine') ?? box.querySelector('canvas')).getBoundingClientRect()), ...[...book.querySelectorAll('.spine > span')].map((text, i) => { const [one, other] = [text, box.querySelectorAll('.spine > span')[i]].map((el) => { const range = document.createRange(); range.selectNodeContents(el); return range.getBoundingClientRect(); }); return off(one, other); }));
+  const out = [];
+  for (let t = 0; t <= 400; t += 10) { seek(t);
+    for (const face of box.children) { const at = face.getBoundingClientRect(); if (at.width && (at.left < -1 || at.top < -1 || at.right > innerWidth + 1 || at.bottom > innerHeight + 1) && !(from.left < 0 || from.right > innerWidth || from.top < 0 || from.bottom > innerHeight)) out.push([t, face.className, Math.round(at.left), Math.round(at.top), Math.round(at.right), Math.round(at.bottom)].join(' ')); } }
+  if (document.documentElement.scrollWidth > innerWidth) out.push('横にあふれた');
+  seek(399.99);
+  const end = off(cover, box.querySelector('canvas').getBoundingClientRect());
+  window.seek = seek; window.resume = () => moves.forEach((one) => one.finish());
+  return { start, end, out, moves: moves.length }; }"""
+
+@scene
+def takeout(tab):
+    """棚から取り出して、詳細へ。途中で何をされても、飛んでいる本や隙間を残さない"""
+    page = tab.page
+    state = lambda: page.evaluate(STATE)
+    clean, landed = {'flying': 0, 'gaps': 0, 'open': 0, 'hidden': 0}, {'flying': 0, 'gaps': 1, 'open': 1, 'hidden': 0}
+    page.evaluate("document.querySelector('.study').scrollTop = 0"); tab.rest(0.2)
+    seen = page.evaluate("""() => { const top = document.querySelector('.study').getBoundingClientRect().top; const books = [...document.querySelectorAll('.study [data-id]')].filter((el) => { const at = el.getBoundingClientRect(); return at.left >= 0 && at.right <= innerWidth && at.top >= top && at.bottom <= innerHeight; });
+      const spines = books.filter((el) => el.matches('.spine')).sort((a, b) => a.getBoundingClientRect().left - b.getBoundingClientRect().left); return [spines[0], spines[spines.length >> 1], spines.at(-1), books.find((el) => el.matches('.face'))].map((el) => el?.dataset.id); }""")
+    book = lambda id: page.locator(f'.study [data-id="{id}"]')
+    # 端の本も、面陳の本も、棚の位置から始まり、画面の中を通って、詳細の表紙にぴったり重なる
+    for name, id in zip(('左の端の本', '中ほどの本', '右の端の本', '面陳の本'), seen):
+        if not id: tab.check(name == '面陳の本', f'{name}がある'); continue
+        got = page.evaluate(FLY, id)
+        tab.check(got['moves'] == 4 and got['start'] < 1.5 and got['end'] < 1, f'{name}: 棚の本に重なって始まり、詳細の表紙に重なって終わる', str(got))
+        tab.check(not got['out'], f'{name}: 飛ぶあいだ、画面からはみ出さない', str(got['out'][:3]))
+        tab.check(state() == {'flying': 1, 'gaps': 1, 'open': 1, 'hidden': 1}, f'{name}: 飛んでいるのは 1 冊で、棚に隙間がある', str(state()))
+        if name == '中ほどの本':
+            for ms in (60, 150, 210, 300): page.evaluate('(ms) => seek(ms)', ms); tab.shot(f'takeout-{ms}', 0.05, audit=False)
+        page.evaluate('resume()'); tab.rest(0.15)
+        tab.check(state() == landed, f'{name}: 着くと、小窓だけになる', str(state()))
+        if name == '中ほどの本':
+            tab.shot('takeout-landed')
+            page.locator('dialog .fav').click(); page.locator(f'.study .face[data-id="{id}"]').wait_for(state='attached')
+            tab.check(state() == landed, '詳細で★を付けて棚が並べ直されても、隙間は残る', str(state()))
+            page.locator('dialog .fav').click(); page.locator(f'.study .spine[data-id="{id}"]').wait_for(state='attached')
+            tab.check(state() == landed, '★を外してまた並べ直されても、隙間は残る', str(state()))
+        page.keyboard.press('Escape'); tab.rest(0.1)
+        tab.check(state() == clean and page.evaluate('document.activeElement.dataset.id') == id, f'{name}: 閉じると棚に戻る', str(state()))
+    # 実際の速さ。押してから 0.6 秒のあいだの、画面の更新の間隔
+    one, other = seen[0], seen[1]
+    pace = """(id) => new Promise((done) => { const gaps = []; let last = performance.now(), n = 0; if (id) document.querySelector(`.study [data-id="${id}"]`).click(); const step = (now) => { gaps.push(now - last); last = now; if (++n < 36) requestAnimationFrame(step); else done(gaps.sort((a, b) => a - b).slice(-3).map(Math.round)); }; requestAnimationFrame(step); })"""
+    calm, fly = page.evaluate(pace, ''), page.evaluate(pace, one)
+    print(f'  取り出し: 画面の更新のいちばん長い間隔 {fly} ms（静止時 {calm} ms）')
+    tab.check(fly[1] < 60 + calm[1], '取り出す動きが滑らか', f'{fly} {calm}')
+    tab.close()
+    # 続けて 2 回押す、途中で別の本を押す、途中で Esc、途中で画面を回す
+    spot = lambda id: page.evaluate("(id) => { const at = document.querySelector(`.study [data-id=\"${id}\"]`).getBoundingClientRect(); return [at.left + at.width / 2, at.top + at.height * 0.6]; }", id)
+    title = lambda id: book(id).get_attribute('aria-label').split('、')[0]
+    page.mouse.dblclick(*spot(one)); tab.rest(0.7)
+    tab.check(state() == landed and page.locator('dialog .book-title').text_content() == title(one), '続けて 2 回押しても、小窓は 1 つ', str(state()))
+    page.keyboard.press('Escape'); tab.rest(0.1); tab.check(state() == clean, '1 回の Esc で閉じる', str(state()))
+    # 書名を押しているあいだに表紙の色が届くと、背の中の字は入れ替わる
+    at = book(one).locator('.spine-title').bounding_box(); page.mouse.move(at['x'] + at['width'] / 2, at['y'] + at['height'] / 2); page.mouse.down()
+    book(one).evaluate('(el) => el.replaceChildren(...[...el.childNodes].map((node) => node.cloneNode(true)))'); page.mouse.up(); tab.rest(0.7)
+    tab.check(state() == landed, '押しているあいだに背の字が入れ替わっても、本が開く', str(state())); page.keyboard.press('Escape'); tab.rest(0.1)
+    [a, b] = [spot(one), spot(other)]
+    page.mouse.click(*a); tab.rest(0.1); page.mouse.click(*b); tab.rest(0.7)
+    tab.check(state() == landed and page.locator('dialog .book-title').text_content() == title(one), '飛んでいるあいだに別の本を押しても、はじめの本の詳細が開く', str(state()))
+    tab.close()
+    for wait in (0, 0.05, 0.12, 0.2, 0.3, 0.38):
+        page.mouse.click(*a); tab.rest(wait); page.keyboard.press('Escape'); tab.rest(0.03)
+        tab.check(state() == clean and page.evaluate('document.activeElement.dataset.id') == one, f'{wait} 秒後に Esc: 何も残らず、本に戻る', str(state()))
+    page.mouse.click(*a); page.keyboard.press('Escape'); page.mouse.click(*b); tab.rest(0.7)
+    tab.check(state() == landed and page.locator('dialog .book-title').text_content() == title(other), 'すぐ閉じて別の本を押すと、その本の詳細が開く', str(state()))
+    tab.close()
+    # 閉じた知らせが届く前に、次の本を開く
+    page.evaluate("([one, other]) => { const book = (id) => document.querySelector(`.study [data-id=\"${id}\"]`); book(one).click(); document.querySelector('dialog').dispatchEvent(new Event('cancel', { cancelable: true })); book(other).focus(); book(other).click(); }", [one, other]); tab.rest(0.7)
+    tab.check(state() == landed and page.locator('dialog .book-title').text_content() == title(other), '閉じた直後に開いた本の詳細は、片付けられない', str(state()))
+    page.keyboard.press('Escape'); tab.rest(0.1); tab.check(state() == clean, 'その詳細も、1 回の Esc で閉じる', str(state()))
+    size = page.viewport_size
+    page.mouse.click(*a); tab.rest(0.12); page.set_viewport_size({'width': size['height'], 'height': size['width']}); tab.rest(0.2)
+    now = state()
+    tab.check({**now, 'gaps': 0} == {**landed, 'gaps': 0} and page.locator('dialog .detail-cover canvas').is_visible(), '途中で画面を回しても、小窓だけが残る', str(now))
+    tab.shot('takeout-turned')
+    page.set_viewport_size(size); tab.rest(0.3); tab.close(); tab.check(state() == clean, '回したあとに閉じても、何も残らない', str(state()))
+    # キーボードでも同じ動き。動きを減らす設定では、すぐに開く
+    book(one).focus(); page.keyboard.press('Enter')
+    tab.check(state()['flying'] == 1, 'Enter でも本を取り出す', str(state())); tab.rest(0.6); tab.check(state() == landed, 'Enter で開いた小窓', str(state())); tab.close()
+    book(one).focus(); page.keyboard.press('Enter'); page.keyboard.press('Enter'); tab.rest(0.1); page.keyboard.press('Space'); tab.rest(0.6)
+    tab.check(state() == landed, '続けて Enter を押しても、開いた小窓を閉じない', str(state())); page.keyboard.press('Enter'); tab.rest(0.1); tab.check(state() == clean, '着いたあとの Enter は「閉じる」に効く', str(state()))
+    page.emulate_media(reduced_motion='reduce')
+    quick = page.evaluate(f"(id) => {{ document.querySelector(`.study [data-id=\"${{id}}\"]`).click(); return [({STATE})(), getComputedStyle(document.querySelector('dialog')).opacity]; }}", one)
+    tab.check(quick == [{**clean, 'open': 1}, '1'], '動きを減らす設定では、飛ばさずにすぐ開く', str(quick))
+    tab.shot('takeout-still', 0.1); tab.close()
+    page.emulate_media(reduced_motion='no-preference')
+    # 書斎から開いた詳細は「Kindle で読む」。デモの本では、どこも開かない
+    book(one).click(); tab.rest(0.6)
+    read, spin = page.locator('dialog .detail-cover').get_by_text('Kindle で読む'), page.locator('dialog').get_by_text('ターンテーブルで眺める')
+    tab.check(read.is_visible() and not spin.count() and not page.locator('dialog a[href]').count(), '書斎の詳細には「Kindle で読む」があり、「ターンテーブルで眺める」は無い')
+    read.click(); tab.toast('デモ本のため Kindle は開きません'); tab.shot('takeout-demo-kindle')
+    tab.check(len(tab.context.pages) == 1 and not tab.asked, 'デモの本では、何も開かず、通信もしない', str(tab.asked[:3]))
+    tab.close()
+    # 下まで流して閉じても、次の本は上から始まる。表紙の着く先が、画面の外にならない
+    book(one).click(); tab.rest(0.6); page.locator('.sheet-body').evaluate('(el) => { el.scrollTop = 9999; }'); tab.close()
+    got = page.evaluate(FLY, other)
+    tab.check(got['end'] < 1 and not got['out'], '流して閉じたあとでも、表紙は画面の中に着く', str(got['out'][:2])); page.evaluate('resume()'); tab.rest(0.1); tab.close()
+    tab.go('record'); page.locator(FLOW + '.set').click(); page.locator('.liner').get_by_text('詳細を開く').click()
+    tab.check(spin.is_visible() and not read.count() and state() == {**landed, 'gaps': 0}, '3D から開いた詳細は「ターンテーブルで眺める」のまま')
+    tab.close(); page.locator('.eject').click(); tab.go('study')
+
+
+def many_covers(page, count):
+    """作りの違う架空の表紙。地、帯、題字の色の組が 16 通り"""
+    return [base64.b64decode(raw) for raw in page.evaluate("""(count) => { const sets = [['#f7f5ef', '#c8102e', '#111'], ['#0f2747', '#e8d9a8', '#f4e7c0'], ['#d62828', '#fff', '#fff'], ['#ffea00', '#111', '#111'], ['#2f5d50', '#f2c14e', '#fff'], ['#efe3cf', '#6b4f3a', '#3b2a1d'], ['#111', '#e63946', '#fff'], ['#39ff14', '#ff00c8', '#000'],
+        ['#87a7c7', '#26415f', '#fff'], ['#7a6a4f', '#584a35', '#eee'], ['#fff', '#fff', '#222'], ['#5b2a86', '#f7b801', '#fff'], ['#f4a7b9', '#fff', '#a11d48'], ['#c7c9cc', '#1d3557', '#111'], ['#e76f51', '#264653', '#fff'], ['#000', '#d4af37', '#d4af37']];
+      return Array.from({ length: count }, (_, i) => { const [base, band, ink] = sets[i % 16], kind = (i >> 4) % 3, c = document.createElement('canvas'); c.width = 320; c.height = 460; const p = c.getContext('2d');
+        p.fillStyle = base; p.fillRect(0, 0, 320, 460); p.fillStyle = band; if (kind === 0) p.fillRect(0, 340, 320, 120); if (kind === 1) p.fillRect(40, 130, 240, 200);
+        if (kind === 2) { const g = p.createLinearGradient(0, 0, 120, 460); g.addColorStop(0, base); g.addColorStop(1, band); p.fillStyle = g; p.fillRect(0, 0, 320, 460); }
+        p.fillStyle = ink; p.font = '700 38px serif'; p.textAlign = 'center'; p.fillText('架空の表紙', 160, 90); return c.toDataURL('image/jpeg', .9).split(',')[1]; }); }""", count)]
+
+@scene
+def spines(tab):
+    """届いた表紙の色が、その場で背表紙になる。拾えない本は、もとの装丁のまま"""
+    page = tab.page
+    shots = many_covers(page, 48)
+    tab.cover = lambda code: None if code[-1] == '9' else b'\xff\xd8\xff' + b'\0' * 4000 if code.endswith('5') else shots[int(code[-4:])]
+    words = ['夜明けの郵便局', '数式で読む街', '静かな革命の作り方', '猫と暮らす経済学', '海図のない旅', *LONG, 'はじめての統計と推論 第3版', '月曜日の魔法使い', '雨の日の台所', '百年後の地図帳']
+    shops = ['Mystery, Thriller & Suspense', 'Business & Economics', '料理・グルメ', 'Comics & Graphic Novels']  # 図書館の分類を聞かずに棚が決まる売り場
+    raw, _ = kindle_zip(range(48), shelf=[(f'{words[n % 11]} {n}', shops[n % 4]) for n in range(48)])
+    tab.drop([('Kindle.zip', raw)]); tab.toast('新着 48 冊を追加')
+    page.locator('.study [data-id^=B0TEST]').first.wait_for()
+    page.evaluate("window.first = [...document.querySelectorAll('.study .spine')]")
+    looks = lambda: tab.store(['kindle-shelf-mine', 'looks'])
+    for _ in range(300):
+        if len(looks()) >= 38 and not page.locator('.cover-chip').is_visible(): break
+        tab.rest(0.1)
+    # 48 冊のうち、末尾 9 の 4 冊は表紙が無く、末尾 5 の 5 冊は壊れた画像
+    tab.check(len(looks()) == 39, '読めた表紙の数だけ、色を控える', str(len(looks())))
+    kinds = """() => { const books = [...document.querySelectorAll('.study .spine')]; const plain = books.filter((el) => /[59]$/.test(el.dataset.id)), real = books.filter((el) => !/[59]$/.test(el.dataset.id));
+      return [real.length, real.filter((el) => el.classList.contains('real')).length, plain.length, plain.filter((el) => el.classList.contains('real')).length, first.every((el) => el.isConnected)]; }"""
+    got = page.evaluate(kinds)
+    tab.check(got[0] > 5 and got[0] == got[1] and got[2] > 0 and got[3] == 0, '表紙の届いた背だけが、表紙の色になる', str(got))
+    tab.check(got[4], '棚を作り直さず、その場で色が替わる')
+    legible = page.evaluate("""() => { const light = (hex) => [1, 3, 5].map((at) => parseInt(hex.slice(at, at + 2), 16) / 255).map((c) => (c <= .04045 ? c / 12.92 : ((c + .055) / 1.055) ** 2.4)).reduce((sum, c, i) => sum + c * [.2126, .7152, .0722][i], 0);
+      const ratio = (a, b) => { const [x, y] = [light(a), light(b)].sort((p, q) => q - p); return (x + .05) / (y + .05); };
+      return Math.min(...[...document.querySelectorAll('.spine.real')].flatMap((el) => { const v = (name) => el.style.getPropertyValue(name); return [ratio(v('--c'), v('--ink')), ratio(v('--top'), v('--ink')), ratio(v('--accent'), v('--foot'))]; })); }""")
+    tab.check(legible >= 4.5, 'どの背の文字も、地とのコントラストが 4.5 以上', f'{legible:.2f}')
+    tab.check(page.locator('.toast').count(), '知らせが出ているところで確かめる')
+    seen, bad = page.evaluate(TAGS)
+    tab.check(seen == 48 and not bad, '長い書名の差し札も画面に収まり、取り込みの知らせにも隠れない', f'{seen} 冊 {bad[:4]}')
+    if tab.view != 'phone':
+        page.evaluate("""() => [...document.querySelectorAll('.study .spine[aria-label^="架空の長い書名"]')].sort((a, b) => a.getBoundingClientRect().bottom - b.getBoundingClientRect().bottom)[0].dispatchEvent(new PointerEvent('pointerover', { bubbles: true, pointerType: 'mouse' }))"""); tab.shot('tag-long', 0.2)
+    for theme in ('wood', 'nordic', 'night'): tab.pick('書斎のテーマ', theme); tab.shot(f'spines-{theme}', 0.6)
+    # 取り出すと、背から表紙へ、色がつながる
+    colour = lambda n: page.locator(f'.study [data-id=B0TEST{n:04}]').evaluate("(el) => [el.classList.contains('real'), el.style.getPropertyValue('--c')]")
+    def show(n):
+        page.locator('.search input').fill(f'{words[n % 11]} {n}'); page.locator(f'.study [data-id=B0TEST{n:04}]').wait_for()
+    show(7)
+    got = page.evaluate(FLY, 'B0TEST0007')
+    tab.check(got['start'] < 1.5 and got['end'] < 1 and not got['out'], '表紙の色の本も、棚から表紙まで重なって動く', str(got))
+    page.evaluate('seek(170)'); tab.shot('spines-takeout', 0.1, audit=False); page.evaluate('resume()'); tab.rest(0.15)
+    # 「Kindle で読む」は、押すまで通信せず、新しいタブで開く
+    link = page.locator('dialog .detail-cover a', has_text='Kindle で読む')
+    tab.check([link.get_attribute(name) for name in ('href', 'target', 'rel')] == ['https://read.amazon.co.jp/?asin=B0TEST0007', '_blank', 'noopener noreferrer'], '「Kindle で読む」の行き先')
+    tab.check(not page.locator('dialog').get_by_text('ターンテーブルで眺める').count() and not [url for url in tab.asked if 'read.amazon' in url], '押すまで、Kindle には通信しない')
+    tab.shot('spines-kindle')
+    with tab.context.expect_page() as made: link.click()
+    made.value.wait_for_load_state()
+    tab.check([url for url in tab.asked if 'read.amazon' in url] == ['https://read.amazon.co.jp/?asin=B0TEST0007'] and made.value.evaluate('[window.opener, document.referrer]') == [None, ''], '押すと、その本だけを新しいタブで開く')
+    made.value.close()
+    # 本人の画像、装丁、表紙のフォルダでも、すぐに替わる
+    was = colour(7)
+    page.get_by_text('書誌と表紙を直す').click()
+    page.locator('dialog input[type=file]').set_input_files({'name': 'mine.png', 'mimeType': 'image/png', 'buffer': tiny_png(page)}); page.get_by_text('画像を外す').wait_for()
+    tab.until(page, "(was) => { const el = document.querySelector('.study [data-id=B0TEST0007]'); return el.classList.contains('real') && el.style.getPropertyValue('--c') !== was; }", arg=was[1])
+    page.locator('dialog .designs button').nth(3).click()
+    tab.until(page, "!document.querySelector('.study [data-id=B0TEST0007]').classList.contains('real')")
+    tab.close(); show(9)
+    tab.check(colour(9)[0] is False, '表紙の無い本は、もとの装丁')
+    # 並びの変わらない記録（評価）を付けた本にも、あとから届いた表紙の色が付く
+    show(29); page.locator('.study [data-id=B0TEST0029]').click(); page.locator('dialog .stars button').nth(3).click(); tab.rest(0.3); tab.close()
+    had, tab.cover = tab.cover, lambda code: shots[1] if code.endswith('9') else had(code)
+    page.locator('.top .data').click(); page.get_by_text('未取得の表紙を再取得').click(); tab.close()
+    tab.until(page, "document.querySelector('.study [data-id=B0TEST0029]').classList.contains('real')")
+    tab.shot('spines-late', 0.2); show(9)
+    tab.drop([('B0TEST0009.jpg', shots[6]), ('B0TEST0019.jpg', shots[1])]); tab.toast('2 冊に表紙を反映')
+    tab.until(page, "document.querySelector('.study [data-id=B0TEST0009]').classList.contains('real')")
+    clear(tab)
+    # 開き直すと、画像を読まずに、はじめから同じ色で並ぶ
+    show(8); was = colour(8); clear(tab); tab.asked.clear(); tab.cut = True
+    tab.context.add_init_script("window.reads = 0; const open = window.createImageBitmap; window.createImageBitmap = (...all) => { if (all[1]?.resizeWidth === 24) reads++; return open(...all); };")
+    tab.reload(); page.wait_for_selector('.study .spine')
+    now = page.evaluate("[...document.querySelectorAll('.study .spine')].filter((el) => !/[579]$/.test(el.dataset.id) && !el.classList.contains('real')).length")
+    show(8); tab.rest(0.5)
+    tab.check(now == 0 and colour(8) == was and not tab.asked, '開き直した最初の 1 枚から、同じ色で並ぶ', f'{now} {colour(8)} {was} {tab.asked[:3]}')
+    tab.check(page.evaluate('reads') <= 5, '控えのある本の画像は、もう読まない', str(page.evaluate('reads')))
+    clear(tab); tab.cut = False
+    # 消して取り込み直しても、また色が付く
+    page.locator('.top .data').click(); page.get_by_text('自分の本棚をすべて消す').click(); page.get_by_text('すべて消す', exact=True).click()
+    tab.until(page, "document.querySelector('.count').textContent.includes('112')")
+    tab.check(not looks() and page.locator('.spine.real').count() == 0, '消すと、色の控えも消える')
+    tab.drop([('Kindle.zip', raw)]); tab.toast('新着 48 冊を追加')
+    tab.until(page, "document.querySelectorAll('.spine.real').length > 5")
+    page.locator('.top .data').click(); page.get_by_text('自分の本棚をすべて消す').click(); page.get_by_text('すべて消す', exact=True).click()
+    tab.until(page, "document.querySelector('.count').textContent.includes('112')")
+    tab.rest(0.5); tab.cover = None
 
 
 def main():

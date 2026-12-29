@@ -35,6 +35,7 @@ dialog.addEventListener('click', ({ target }) => {
 });
 // ブラウザが自分で閉じたとき（Android の「戻る」を続けて押したときなど）も、後始末をそろえる
 dialog.addEventListener('close', () => {
+  if (dialog.open) return; // 知らせは遅れて届く。閉じてすぐ次の小窓を開いたときに、その中身を片付けない
   while (stack.length) stack.pop()!.onleave?.();
 });
 
@@ -50,8 +51,8 @@ export function openSheet(sheet: Sheet): void {
   if (!stack.length) origin = document.activeElement;
   stack.push(sheet);
   show(sheet);
-  inner.scrollTop = 0;
   if (!dialog.open) dialog.showModal();
+  inner.scrollTop = 0; // 閉じているあいだは効かず、前に見ていた位置が残る
   // 開いた直後に入力欄へ入ると、スマホではキーボードがせり上がる
   closeButton.focus({ preventScroll: true });
 }
@@ -91,7 +92,7 @@ export function toast(text: string, error = false): void {
   }, error ? 9000 : text.length > 20 ? 5200 : 3200);
 }
 dialog.addEventListener('close', () => {
-  if (shelfOfToasts.childElementCount) document.body.append(shelfOfToasts);
+  if (!dialog.open && shelfOfToasts.childElementCount) document.body.append(shelfOfToasts);
 });
 
 /** 失敗したら知らせる。画面の操作から呼ぶ、待たない処理に使う */

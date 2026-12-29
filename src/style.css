@@ -53,11 +53,12 @@ main { grid-row: 3; position: relative; min-height: 0; }
 
 /* --- 部品 */
 button, select, input, textarea { font: inherit; color: inherit; margin: 0; }
-button, select, input:not([type="range"], [type="file"]), textarea { border: 1px solid var(--line); border-radius: 4px; background: var(--field); min-height: var(--tap); padding: 0 12px; }
-button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; cursor: pointer; white-space: nowrap; }
+button, .button, select, input:not([type="range"], [type="file"]), textarea { border: 1px solid var(--line); border-radius: 4px; background: var(--field); min-height: var(--tap); padding: 0 12px; }
+button, .button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; cursor: pointer; white-space: nowrap; }
 a, button, input, select, textarea { touch-action: manipulation; }
-button, select { transition: border-color .15s, color .15s; }
-@media (hover: hover) { :is(button, select):hover:not(:disabled) { border-color: var(--dim); } }
+.button { color: inherit; text-decoration: none; }
+button, .button, select { transition: border-color .15s, color .15s; }
+@media (hover: hover) { :is(button, .button, select):hover:not(:disabled) { border-color: var(--dim); } }
 button:disabled { opacity: .35; cursor: default; }
 select { cursor: pointer; max-width: 100%; text-overflow: ellipsis; appearance: none; padding-right: 28px; background: var(--field) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%238d8272' stroke-width='1.5'/%3E%3C/svg%3E") no-repeat right 11px center; }
 option { background: var(--surface); color: var(--text); }
@@ -160,7 +161,7 @@ textarea { padding: 8px 12px; line-height: 1.6; resize: vertical; width: 100%; }
 /* 背表紙は一度に何百冊も描く。角丸と影は、流したときの描画を数倍重くするので付けない */
 .spine { border-radius: 0; flex-direction: column; gap: 6px; justify-content: space-between; overflow: hidden; padding: var(--edge) 0; background: linear-gradient(90deg, rgb(0 0 0 / .42), rgb(255 255 255 / .1) 9%, rgb(255 255 255 / .17) 21%, transparent 44%, rgb(0 0 0 / .05) 70%, rgb(0 0 0 / .38)), var(--c); color: var(--ink); }
 .spine::before { content: ""; position: absolute; inset: calc(var(--edge) * .42) 0; border-block: 1px solid color-mix(in srgb, var(--ink) 50%, transparent); pointer-events: none; }
-.spine > span { position: relative; writing-mode: vertical-rl; }
+.spine > span { position: relative; writing-mode: vertical-rl; pointer-events: none; } /* 押しているあいだに色が届いて字が入れ替わっても、クリックになる */
 .spine > .cut { overflow: hidden; }
 .spine-title { font-family: var(--book); font-weight: 600; line-height: 1.14; white-space: nowrap; text-overflow: ellipsis; color: var(--on); }
 .spine-title.two { white-space: normal; line-height: 1.22; line-break: strict; text-wrap: balance; }
@@ -171,6 +172,14 @@ textarea { padding: 8px 12px; line-height: 1.6; resize: vertical; width: 100%; }
 .band { background: linear-gradient(90deg, rgb(0 0 0 / .42), rgb(255 255 255 / .1) 9%, rgb(255 255 255 / .17) 21%, transparent 44%, rgb(0 0 0 / .05) 70%, rgb(0 0 0 / .38)), linear-gradient(180deg, var(--accent) 5%, transparent 5%), var(--c); }
 .band::before { border-top: 0; }
 .ribs::before { inset: 0; border: 0; background: linear-gradient(transparent 4%, rgb(0 0 0 / .3) 4% 4.6%, var(--soft) 4.6% 6.4%, rgb(0 0 0 / .4) 6.4% 7%, transparent 7% 93%, rgb(0 0 0 / .3) 93% 93.6%, var(--soft) 93.6% 95.4%, rgb(0 0 0 / .4) 95.4% 96%, transparent 96%); }
+/* 本物の表紙から色を拾った背。2 行の題字は幅の 8 割まで広がる。字の載る所には陰も艶も掛けず、選んだ濃さのまま読ませる */
+.real { --shade: linear-gradient(90deg, rgb(0 0 0 / .4), rgb(255 255 255 / .2) 4%, transparent 8%, transparent 90%, rgb(0 0 0 / .1) 94%, rgb(0 0 0 / .4)); --sash: linear-gradient(0deg, var(--accent) var(--cut), rgb(0 0 0 / .28) var(--cut) calc(var(--cut) + 1px), transparent calc(var(--cut) + 1px)); --cloth: linear-gradient(var(--top), var(--c) 42%); background: var(--shade), var(--sash), var(--cloth); }
+.real::before { inset: calc(var(--edge) * .42) 0 auto; height: 3px; border-color: var(--line); }
+.cap::before { inset: 0 0 auto; height: calc(var(--edge) * .62); border: 0; background: var(--shade), var(--line); }
+.mark::before { inset: auto 0 calc(var(--edge) * .5 - 2px); height: 4px; border: 0; background: radial-gradient(circle, var(--foot) 1.7px, transparent 2.2px) center / 100% 4px no-repeat; }
+/* 地の色はまちまちで、線の色は棚に溶けることがある。どの棚と背でも見える 2 重の輪にする */
+.real:focus-visible { outline-color: #fbf4e4; box-shadow: 0 0 0 5px #1f1813; }
+[data-away] { visibility: hidden; } /* 手に取っているあいだの隙間 */
 .face { background: none; box-shadow: 0 3px 8px rgb(0 0 0 / .5); }
 .face canvas { display: block; width: 100%; height: 100%; border-radius: 2px; }
 .face::after { content: ""; position: absolute; left: 100%; top: 2px; bottom: 0; width: var(--thick); background: repeating-linear-gradient(90deg, #efe6d3 0 1px, #cfc4ab 1px 2px); box-shadow: inset 2px 0 3px rgb(0 0 0 / .3); }
@@ -180,10 +189,25 @@ textarea { padding: 8px 12px; line-height: 1.6; resize: vertical; width: 100%; }
 @keyframes turn { from { transform: perspective(700px) rotateY(-88deg); } }
 @media (hover: hover) { .spine:hover, .face:hover { transform: translateY(-11px); } }
 .spine:focus-visible, .face:focus-visible { transform: translateY(-11px); }
-.tag { position: absolute; z-index: 4; transform: translateX(-50%); display: grid; gap: 1px; width: max-content; max-width: 290px; padding: 9px 14px; background: #f6edd8; color: #2a1e12; border-radius: 3px; box-shadow: 0 5px 16px rgb(0 0 0 / .45); pointer-events: none; font-size: 12px; line-height: 1.5; }
+/* 場所は tag.ts が決める。左下の札（cover-chip）と、上の知らせ（toasts）より手前に出す。押す操作は受けないので、下の部品の邪魔はしない */
+.tag { position: absolute; z-index: 41; display: grid; gap: 1px; width: max-content; max-width: min(290px, calc(100% - 16px)); overflow-wrap: anywhere; padding: 9px 14px; background: #f6edd8; color: #2a1e12; border-radius: 3px; box-shadow: 0 5px 16px rgb(0 0 0 / .45); pointer-events: none; font-size: 12px; line-height: 1.5; }
+.tag.long { max-width: min(540px, calc(100% - 16px)); }
 .tag b { font: 600 14px/1.5 var(--book); }
 .empty p { font: 600 19px/1.6 var(--serif); }
 .empty, .loading { position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; gap: 14px; text-align: center; background: var(--bg); }
+
+/* --- 棚から本を取り出す。takeout.ts が動かす。背、表紙、小口、上の小口の 4 面の箱 */
+.air { position: fixed; inset: 0; width: 100%; height: 100%; max-width: none; max-height: none; margin: 0; padding: 0; border: 0; overflow: hidden; background: none; color: inherit; cursor: default; }
+.took { position: absolute; left: 0; top: 0; transform-style: preserve-3d; will-change: transform; }
+.took > * { position: absolute; backface-visibility: hidden; }
+.took-front { inset: 0; background: var(--c); border-radius: 3px; box-shadow: 0 8px 20px rgb(0 0 0 / .4); transform: translateZ(calc(var(--thick) / 2)); }
+.took-front canvas { display: block; width: 100%; height: 100%; border-radius: 3px; }
+.took-spine, .took-pages { top: 0; bottom: 0; left: calc(50% - var(--thick) / 2); width: var(--thick); }
+.took-spine { transform: rotateY(-90deg) translateZ(var(--half)); overflow: hidden; background: var(--c); }
+.took-spine > * { display: flex; align-items: center; top: 0; bottom: auto; transform-origin: 0 0; transition: none; white-space: nowrap; text-align: center; }
+.took-pages, .took-top { background: repeating-linear-gradient(90deg, #efe6d3 0 2px, #cfc4ab 2px 3px); box-shadow: inset 0 0 6px rgb(60 40 20 / .5); }
+.took-pages { transform: rotateY(90deg) translateZ(var(--half)); }
+.took-top { left: 0; right: 0; top: calc(50% - var(--thick) / 2); height: var(--thick); background: repeating-linear-gradient(#efe6d3 0 2px, #cfc4ab 2px 3px); transform: rotateX(90deg) translateZ(var(--tall)); }
 
 /* --- 3D の CD・レコード棚。4 つの区画が縦に流れ、絵の上に帯と文字が浮く */
 [data-view="record"] main { grid-area: 1 / 1 / 4 / 2; }
@@ -378,7 +402,7 @@ body:not([data-mode="shelf"]) .shelf-ui, body:not([data-mode="deck"]) .deck-ui {
 .sheet > header { flex: none; display: flex; align-items: center; justify-content: space-between; padding: 14px 16px 8px 28px; }
 .sheet > header h2 { font: 600 20px/1.4 var(--serif); }
 .sheet-body { overflow: auto; padding: 6px 28px 28px; overscroll-behavior: contain; }
-.sheet :is(button:not(.primary), select, input:not([type="range"]), textarea) { background-color: transparent; }
+.sheet :is(button:not(.primary), .button, select, input:not([type="range"]), textarea) { background-color: transparent; }
 .detail-grid { display: grid; grid-template-columns: 232px minmax(0, 1fr); gap: 30px; }
 .detail-cover { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; align-content: start; }
 .detail-cover canvas { width: 100%; height: auto; border-radius: 3px; box-shadow: 0 8px 20px rgb(0 0 0 / .4); margin-bottom: 6px; }
@@ -662,7 +686,7 @@ summary { cursor: pointer; padding: 6px 0; font-weight: 700; }
   .detail-cover { grid-template-columns: 124px minmax(0, 1fr); column-gap: 16px; align-content: center; }
   .detail-cover canvas { grid-row: 1 / 3; margin: 0; }
   .detail-cover .fav { align-self: end; }
-  .detail-cover button:last-child { align-self: start; }
+  .detail-cover > :last-child { align-self: start; }
   .book-title { font-size: 22px; }
   .gacha-table[data-count="2"], .gacha-table[data-count="3"] { grid-template-columns: minmax(0, 1fr); }
   .gacha-table:not([data-count="1"]) .card { grid-template-columns: 112px minmax(0, 1fr); justify-items: start; align-items: center; }
@@ -686,7 +710,7 @@ summary { cursor: pointer; padding: 6px 0; font-weight: 700; }
   .detail-grid { grid-template-columns: 184px minmax(0, 1fr); gap: 20px; }
   .detail-cover { grid-template-columns: minmax(0, 1fr); align-content: start; }
   .detail-cover canvas { grid-row: auto; }
-  .detail-cover button { font-size: 13px; padding: 0 6px; }
+  .detail-cover > :is(button, .button) { font-size: 13px; padding: 0 6px; }
   .sheet { max-height: calc(100dvh - 12px); }
 }
 /* 溶け替わる間は画面全体が操作を受けないので、短く済ませる */

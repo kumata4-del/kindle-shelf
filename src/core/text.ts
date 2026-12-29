@@ -89,6 +89,11 @@ export function toIsbn10(isbn13: string): string {
   return body + (rest === 10 ? 'X' : rest);
 }
 
+/** 電子書籍の番号（ASIN）か。ISBN と、書名から作った番号は違う */
+export const isAsin = (id: string): boolean => /^B[A-Z0-9]{9}$/.test(id);
+/** ブラウザの Kindle でその本を開く先。ASIN でなければ空文字 */
+export const kindleUrl = (id: string): string => (isAsin(id) ? `https://read.amazon.co.jp/?asin=${encodeURIComponent(id)}` : '');
+
 /** 読書時間。85 → 「1 時間 25 分」 */
 export const timeText = (minutes: number): string => {
   const hours = Math.floor(minutes / 60), rest = minutes % 60;

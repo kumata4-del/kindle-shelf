@@ -1,4 +1,4 @@
-import type { Book, Note, Shelf } from './types.ts';
+import type { Book, Look, Note, Shelf } from './types.ts';
 import { fill, planMerge, type Arrival, type Library, type Plan } from './merge.ts';
 
 /*
@@ -8,11 +8,11 @@ import { fill, planMerge, type Arrival, type Library, type Plan } from './merge.
  * 複数のタブから同時に使っても記録を失わないよう、どの書き込みも
  * 「いま保存されている値を同じトランザクションの中で読み、そこへ変更を当てる」形にする。
  * 書き込むたびに rev が 1 つ増え、ほかのタブは自分の持つ rev と見比べて読み直す。
- * 例外は、自動で集めた表紙（art）と、探しても無かった本の印（misses）。失っても集め直せる控えなので、
- * 本人の画像（covers）とは表を分け、rev も増やさない。
+ * 例外は、自動で集めた表紙（art）と、探しても無かった本の印（misses）と、表紙から拾った背の色（looks）。
+ * 失っても作り直せる控えなので、本人の画像（covers）とは表を分け、rev も増やさない。
  */
 
-const TABLES = ['books', 'notes', 'shelves', 'covers', 'meta', 'art', 'misses'] as const;
+const TABLES = ['books', 'notes', 'shelves', 'covers', 'meta', 'art', 'misses', 'looks'] as const;
 type Table = (typeof TABLES)[number];
 /** 自分の本棚の中身。消去で空にする表 */
 const OWN = TABLES.filter((table) => table !== 'meta');
@@ -22,6 +22,7 @@ export interface Snapshot extends Library {
   /** 自動の表紙がある本と、探しても無かった本の id */
   art: string[];
   misses: string[];
+  looks: Map<string, Look>;
 }
 
 const ask = <T>(request: IDBRequest<T>): Promise<T> => new Promise((resolve, reject) => {
@@ -51,9 +52,9 @@ export class Database {
 
   static open(name: string): Promise<Database> {
     return new Promise((resolve, reject) => {
-      const request = indexedDB.open(name, 2);
+      const request = indexedDB.open(name, 3);
       request.onupgradeneeded = () => {
-        // 版 1 の本棚には、足りない表だけを足す
+        // 前の版の本棚には、足りない表だけを足す
         for (const table of TABLES) if (!request.result.objectStoreNames.contains(table)) request.result.createObjectStore(table, ['books', 'shelves'].includes(table) ? { keyPath: 'id' } : undefined);
       };
       request.onsuccess = () => {
@@ -102,8 +103,9 @@ export class Database {
 
   async load(): Promise<Snapshot> {
     const tx = this.db.transaction([...TABLES], 'readonly');
-    const [library, rev, art, misses] = await Promise.all([readAll(tx), ask(tx.objectStore('meta').get('rev')), ask(tx.objectStore('art').getAllKeys()), ask(tx.objectStore('misses').getAllKeys())]);
-    return { ...library, rev: Number(rev ?? 0), art: art.map(String), misses: misses.map(String) };
+    const keys = (table: Table) => ask(tx.objectStore(table).getAllKeys()).then((ids) => ids.map(String));
+    const [library, rev, art, misses, dressed, looks] = await Promise.all([readAll(tx), ask(tx.objectStore('meta').get('rev')), keys('art'), keys('misses'), keys('looks'), ask<Look[]>(tx.objectStore('looks').getAll())]);
+    return { ...library, rev: Number(rev ?? 0), art, misses, looks: new Map(dressed.map((id, i) => [id, looks[i]!])) };
   }
 
   async rev(): Promise<number> {
@@ -189,6 +191,14 @@ export class Database {
       if (cover) tx.objectStore('art').put(cover, id);
       else tx.objectStore('misses').put(Date.now(), id);
       return true;
+    });
+  }
+
+  /** 背の色をしまう。拾うあいだに消えた本の分は、残さない */
+  dress(looks: ReadonlyMap<string, Look>): Promise<void> {
+    return this.commit(['books', 'looks'], async (tx) => {
+      const alive = await Promise.all([...looks.keys()].map((id) => ask(tx.objectStore('books').getKey(id))));
+      for (const id of alive) if (id !== undefined) tx.objectStore('looks').put(looks.get(String(id)), id);
     });
   }
 

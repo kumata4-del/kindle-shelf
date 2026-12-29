@@ -1,7 +1,7 @@
 import type { Book, Note, Shelf } from './types.ts';
 import { isGenre, isStatus, LoadError } from './types.ts';
 import { DESIGN_COUNT } from './query.ts';
-import { isDay } from './text.ts';
+import { isAsin, isDay } from './text.ts';
 import type { Arrival, Library } from './merge.ts';
 
 const FORMAT = 'kindle-shelf-backup';
@@ -57,6 +57,7 @@ function readBook(value: any, seq: number): Book[] {
     pages: count(value.pages, 9999),
     added: count(value.added, 4102444800000),
     seq,
+    ...(typeof value.asin === 'string' && isAsin(value.asin) && { asin: value.asin }),
     ...(yomi && { yomi }),
     ...(authorYomi && { authorYomi }),
     ...(rating && { rating }),

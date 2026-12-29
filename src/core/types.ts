@@ -24,6 +24,8 @@ export type Status = (typeof STATUSES)[number]['id'];
 export interface Book {
   /** ASIN か ISBN-13。どちらも無ければ書名と著者から作った番号 */
   id: string;
+  /** id が書名から作った番号のとき、あとから分かった ASIN */
+  asin?: string;
   title: string;
   authors: string[];
   /** 取り込んだときの棚。画面では、下の手がかりから求め直した棚（genres.ts の judgeBook）を使う */
@@ -71,6 +73,21 @@ export interface Note {
 /** 自動で集めた本物の表紙を使っている本の image。本人が入れた画像（Note.image）とは、保存する表も分ける */
 export const WEB_COVER = 'web';
 
+/** 表紙から拾った、背の色。どれも #rrggbb */
+export interface Look {
+  /** どの表紙（Item.image）から拾ったか。表紙が替われば、拾い直す */
+  image: string;
+  /** 地と、その上の文字。上の端の色 top は、地へ溶ける */
+  base: string;
+  ink: string;
+  top: string;
+  /** 飾りの線 */
+  line: string;
+  /** 帯と、その上の文字。帯の無い表紙では空文字 */
+  band: string;
+  bandInk: string;
+}
+
 export interface Shelf {
   id: string;
   name: string;
@@ -80,6 +97,8 @@ export interface Shelf {
 /** 書誌に記録を重ねた、画面で使う 1 冊 */
 export interface Item {
   id: string;
+  /** Kindle で開くための番号。ASIN の分からない本では id のまま */
+  asin: string;
   title: string;
   authors: string[];
   author: string;
