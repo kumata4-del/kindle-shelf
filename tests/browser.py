@@ -169,7 +169,8 @@ class Tab:
         width, height = VIEWS[self.view]
         mobile = self.view != 'pc'
         self.touch = mobile if touch is None else touch
-        self.browser = self.play.chromium.launch(channel='chrome', headless=True, args=['--use-angle=d3d11', '--enable-gpu', *args])
+        # 中ボタンで開いたタブは、下の route が付く前に読み込みを始める。検証サーバーのほかは、名前を引けなくして外へ出さない
+        self.browser = self.play.chromium.launch(channel='chrome', headless=True, args=['--use-angle=d3d11', '--enable-gpu', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1', *args])
         self.context = self.browser.new_context(viewport={'width': width, 'height': height}, device_scale_factor=1 if self.view == 'pc' else 2, has_touch=self.touch, is_mobile=mobile, locale='ja-JP', accept_downloads=True)
         self.context.route(lambda url: not url.startswith(self.base), self.answer)
         self.context.add_init_script("""
