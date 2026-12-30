@@ -345,6 +345,10 @@ body:not([data-mode="shelf"]) .shelf-ui, body:not([data-mode="deck"]) .deck-ui {
 .liner textarea { flex: 1 0 92px; max-height: 190px; resize: none; border: 0; padding: 0 4px; margin-top: 2px; border-radius: 0; font: 15px/30px var(--serif);
   background: repeating-linear-gradient(transparent 0 29px, var(--line) 29px 30px) local; }
 
+/* 金色のボタンが主役。詳細への入り口は、いちばん下に小さく置く */
+.liner .more { align-self: flex-start; margin-top: 10px; padding: 0 4px; font-size: 13px; color: var(--dim); text-decoration: underline; text-underline-offset: 3px; }
+@media (hover: hover) { .liner .more:hover { border-color: transparent; color: var(--accent); } }
+
 /* プレーヤーの操作 */
 .deck-area { position: absolute; left: 480px; right: 24px; top: var(--top); bottom: 136px; }
 .transport { position: absolute; left: 480px; right: 24px; bottom: 16px; display: flex; flex-direction: column; align-items: center; gap: 4px; }

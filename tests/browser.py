@@ -86,7 +86,7 @@ def outside(url, cover):
         found = cover(re.search(r'/P/([A-Z0-9]+)', url)[1]) if callable(cover) else cover
         return ('image/jpeg', found) if found else ('image/gif', PIXEL)
     if 'covers.openlibrary.org' in url: return 'image/gif', PIXEL
-    if url == 'https://read.amazon.co.jp/?asin=B0TEST0007': return 'text/html', b'<title>reader</title>'
+    if re.fullmatch(r'https://read\.amazon\.co\.jp/\?asin=B0TEST\d{4}', url): return 'text/html', b'<title>reader</title>'
     return None
 
 
@@ -824,8 +824,14 @@ def player(tab):
         else: page.locator(f'.decks [data-deck={kind}]').click()
         tab.until(page, '(kind) => document.querySelector(`.decks [data-deck=${kind}]`).getAttribute("aria-pressed") === "true"', arg=kind)
         tab.shot(f'deck-{kind}', 1.1)
-    page.locator('.liner').get_by_text('詳細を開く').click()
-    page.locator('dialog .detail-grid').wait_for()
+    # 金色のボタンは「Kindle で読む」だけ。デモの本では案内を出し、どこも開かない
+    gold = page.locator('.liner .primary')
+    tab.check(gold.count() == 1 and gold.text_content() == 'Kindle で読む' and gold.is_visible() and not page.locator('.liner a[href]').count(), 'ライナーノーツの金色のボタンは「Kindle で読む」', str(gold.all_text_contents()))
+    playing = page.locator('.liner h2').text_content(); gold.click(); tab.toast('デモ本のため Kindle は開きません'); tab.shot('turntable-demo-kindle')
+    tab.check(len(tab.context.pages) == 1 and not tab.asked and not page.locator('dialog[open]').count(), 'デモの本では、何も開かず、通信もしない', str(tab.asked[:3]))
+    more = page.locator('.liner .more'); more.scroll_into_view_if_needed(); tab.shot('turntable-more', 0.3)
+    more.click(); page.locator('dialog .detail-grid').wait_for()
+    tab.check(page.locator('dialog .book-title').text_content() == playing and page.locator('dialog').get_by_text('書誌と表紙を直す').is_visible(), '「本の詳細・手直し」で、のせている本の詳細が開く')
     read = page.locator('dialog .read-time')
     tab.check(read.is_visible() and re.search(r'累計読書時間 (28|5\d) 分', read.text_content()), '詳細にも、累計の読書時間が出る', read.text_content())
     tab.close()
@@ -1453,7 +1459,7 @@ def flips(tab, name):
     at_crate(); turned('手前へ短く払う', 1, 0, 36, steps=4)
     on = title(); page.locator(crate + '.set').tap(); page.locator('.liner').wait_for(); tab.rest(2.5)
     tab.check(page.locator('.liner h2').text_content() == on, f'{name}: めくって選んだ本が、ライナーノーツとプレーヤーに出る')
-    page.locator('.liner .cta').tap(); page.locator('dialog[open]').wait_for(); page.keyboard.press('Escape'); tab.rest(0.4)
+    page.locator('.liner .more').tap(); page.locator('dialog[open]').wait_for(); page.keyboard.press('Escape'); tab.rest(0.4)
     page.locator('.eject').tap(); tab.rest(1)  # 盤が棚へ戻る途中でも
     turned('盤を戻したあとに手前へ短く払う', 1, 0, 36, steps=4)
     # 押す操作と、矢印のボタン・キーは前のまま
@@ -1914,7 +1920,7 @@ def takeout(tab):
     book(one).click(); tab.rest(0.6); page.locator('.sheet-body').evaluate('(el) => { el.scrollTop = 9999; }'); tab.close()
     got = page.evaluate(FLY, other)
     tab.check(got['end'] < 1 and not got['out'], '流して閉じたあとでも、表紙は画面の中に着く', str(got['out'][:2])); page.evaluate('resume()'); tab.rest(0.1); tab.close()
-    tab.go('record'); page.locator(FLOW + '.set').click(); page.locator('.liner').get_by_text('詳細を開く').click()
+    tab.go('record'); page.locator(FLOW + '.set').click(); page.locator('.liner .more').click()
     tab.check(spin.is_visible() and not read.count() and state() == {**landed, 'gaps': 0}, '3D から開いた詳細は「ターンテーブルで眺める」のまま')
     tab.close(); page.locator('.eject').click(); tab.go('study')
 
@@ -2008,6 +2014,30 @@ def spines(tab):
     tab.check(now == 0 and colour(8) == was and not tab.asked, '開き直した最初の 1 枚から、同じ色で並ぶ', f'{now} {colour(8)} {was} {tab.asked[:3]}')
     tab.check(page.evaluate('reads') <= 5, '控えのある本の画像は、もう読まない', str(page.evaluate('reads')))
     clear(tab); tab.cut = False
+    # 3D のライナーノーツの金色のボタンも、のせている本を新しいタブで開く。盤を替えると、行き先も替わる
+    page.locator('.search input').fill('数式で読む街'); tab.go('record'); page.locator(FLOW + '.set').click(); page.locator('.liner').wait_for(); tab.rest(2.5); tab.asked.clear()
+    gold = page.locator('.liner .primary')
+    onto = lambda: [gold.get_attribute(name) for name in ('href', 'target', 'rel')] == [f"https://read.amazon.co.jp/?asin=B0TEST{int(page.locator('.liner h2').text_content().split()[-1]):04}", '_blank', 'noopener noreferrer']
+    first = gold.get_attribute('href')
+    tab.check(gold.text_content() == 'Kindle で読む' and onto(), 'ライナーノーツの「Kindle で読む」の行き先', str(first)); tab.shot('turntable-kindle')
+    page.locator('.keys').get_by_text('次の盤').click()
+    tab.check(onto() and gold.get_attribute('href') != first, '盤を替えると、行き先も替わる', gold.get_attribute('href'))
+    tab.check(not [url for url in tab.asked if 'read.amazon' in url], 'ライナーノーツでも、押すまで Kindle には通信しない')
+    with tab.context.expect_page() as made: gold.click()
+    made.value.wait_for_load_state()
+    tab.check([url for url in tab.asked if 'read.amazon' in url] == [gold.get_attribute('href')] and made.value.evaluate('[window.opener, document.referrer]') == [None, ''], 'ライナーノーツからも、その本だけを新しいタブで開く', str(tab.asked))
+    made.value.close(); page.bring_to_front()
+    # 押したあとのキーは、ボタンではなく盤に届く。中ボタンで開いたあとも同じ
+    for how in ('left', 'middle'):
+        if how == 'middle':
+            with tab.context.expect_page() as made: gold.click(button=how)
+            made.value.close(); page.bring_to_front()
+        for want in ('再生', '一時停止'):
+            page.keyboard.press('Space'); tab.check(page.locator('.play').text_content() == want, f'「Kindle で読む」を押した（{how}）あとの Space で、盤が「{want}」に替わる', page.locator('.play').text_content())
+    page.keyboard.press('ArrowLeft'); tab.check(gold.get_attribute('href') == first and onto(), '押したあとも、矢印キーで盤を替えられる')
+    gold.focus(); page.keyboard.press('ArrowRight'); tab.check(gold.get_attribute('href') != first and page.evaluate("document.activeElement.matches('.liner .primary')"), 'キーボードで選んだまま盤を替えても、選んだ場所は残る')
+    page.locator('.liner .more').click(); tab.check(page.locator('dialog .book-title').text_content() == page.locator('.liner h2').text_content(), '自分の本でも、詳細へ進める'); tab.close()
+    page.locator('.eject').click(); tab.go('study'); clear(tab)
     # 消して取り込み直しても、また色が付く
     page.locator('.top .data').click(); page.get_by_text('自分の本棚をすべて消す').click(); page.get_by_text('すべて消す', exact=True).click()
     tab.until(page, "document.querySelector('.count').textContent.includes('112')")

@@ -3,6 +3,7 @@ import { store } from '../core/store.ts';
 import { splitLabel, timeText } from '../core/text.ts';
 import { GENRES, genreName, STATUSES, type GenreId, type Item, type Note } from '../core/types.ts';
 import { choices, h, icon, options, stars } from '../ui/dom.ts';
+import { readButton } from '../ui/read.ts';
 import { attempt, toast } from '../ui/sheet.ts';
 import { refreshToggles, shelfToggles } from '../ui/shelves.ts';
 import { createBgm, SCORES, type Bgm } from './bgm.ts';
@@ -91,6 +92,8 @@ export class RecordView {
   private readonly from = h('span');
   private readonly facts = h('p', { class: 'facts' });
   private readonly number = h('p', { class: 'facts' });
+  /** 大きな金色の「Kindle で読む」。本ごとに行き先が違うので、record() が差し替える */
+  private read = h('span') as HTMLElement;
   private readonly noteFav = h('button', { type: 'button', class: 'fav', onclick: () => this.toggleFav() }, icon('star'), 'お気に入り');
   private readonly status = choices('読書状態', STATUSES, 'unread', (status) => this.set({ status }, `「${STATUSES.find(({ id }) => id === status)!.name}」にしました`));
   private readonly rating = stars(0, (rating) => this.set({ rating }));
@@ -106,12 +109,13 @@ export class RecordView {
   });
   private readonly notes = h('article', { class: 'liner', 'aria-label': 'ライナーノーツ' },
     this.slot, this.heading, h('p', { class: 'credit' }, this.by, this.from), this.facts, this.number,
-    h('button', { type: 'button', class: 'primary cta', onclick: () => { const item = this.item(); if (item) this.host.open(item.id); } }, '詳細を開く'),
+    this.read,
     h('div', { class: 'line log' }, this.noteFav, this.status),
     h('div', { class: 'line' }, h('span', {}, '評価'), this.rating),
     h('div', { class: 'line' }, h('span', {}, 'ジャンル'), this.noteGenre),
     this.shelves,
-    h('span', { class: 'memo-head' }, '読書メモ'), this.memo);
+    h('span', { class: 'memo-head' }, '読書メモ'), this.memo,
+    h('button', { type: 'button', class: 'plain more', onclick: () => { const item = this.item(); if (item) this.host.open(item.id); } }, '本の詳細・手直し'));
   private readonly toggle = h('button', { type: 'button', class: 'play', onclick: () => this.turn(!this.playing) });
   private readonly discPrev = h('button', { type: 'button', onclick: () => this.go(this.now.index - 1) }, icon('disc-prev'), '前の盤');
   private readonly discNext = h('button', { type: 'button', onclick: () => this.go(this.now.index + 1) }, icon('disc-next'), '次の盤');
@@ -205,7 +209,8 @@ export class RecordView {
     addEventListener('pointerdown', () => { byPointer = true; }, true);
     addEventListener('keydown', () => { byPointer = false; }, true);
     const outside = (target: EventTarget | null) => !this.live || !(target instanceof Element) || Boolean(target.closest('dialog'));
-    addEventListener('click', ({ detail, target }) => { if (detail && !outside(target)) (target as Element).closest('button')?.blur(); }, true);
+    // auxclick は、リンクを中ボタンや右ボタンで押したとき
+    for (const type of ['click', 'auxclick'] as const) addEventListener(type, ({ detail, target }) => { if (detail && !outside(target)) (target as Element).closest<HTMLElement>('a, button')?.blur(); }, true);
     addEventListener('change', ({ target }) => { if (byPointer && !outside(target) && target instanceof HTMLSelectElement) target.blur(); });
     // 最初の操作で音の準備を済ませ、1 枚目の盤から音が間に合うようにする
     const ready = () => { if (this.live && navigator.userActivation?.isActive) this.sound.unlock(); };
@@ -462,6 +467,13 @@ export class RecordView {
       this.noted = item.id;
       this.notes.scrollTop = 0;
       this.shelves.replaceChildren(h('span', {}, '棚'), shelfToggles(item.id));
+    }
+    const read = readButton(item, 'primary cta');
+    if (!read.isEqualNode(this.read)) {
+      const held = this.read === document.activeElement;
+      this.read.replaceWith(read);
+      this.read = read;
+      if (held) read.focus({ preventScroll: true }); // 矢印キーで本を送っても、選んでいた場所を失わない
     }
     this.facts.textContent = [item.pages ? `${item.pages} ページ` : 'ページ数 未取得', item.added && `${new Date(item.added).toLocaleDateString('ja-JP', { timeZone: 'UTC' })} に追加`, item.doneOn && `${item.doneOn.replaceAll('-', '/')} に読了`, item.minutes && `累計 ${timeText(item.minutes)}`].filter(Boolean).join('　');
     this.number.textContent = `品番 ${numberOf(item)}`;

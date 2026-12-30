@@ -6,25 +6,18 @@ import { coverCanvas, paint } from '../cover/view.ts';
 import { lookup, type Candidate } from '../core/lookup.ts';
 import { prefs } from '../core/prefs.ts';
 import { store } from '../core/store.ts';
-import { isDay, kindleUrl, searchTitle, timeText, today } from '../core/text.ts';
+import { isDay, searchTitle, timeText, today } from '../core/text.ts';
 import { GENRES, STATUSES, WEB_COVER, type GenreId, type Item, type Note } from '../core/types.ts';
 import { takeOut } from '../study/takeout.ts';
 import { actions } from './actions.ts';
 import { choices, h, icon, options, stars } from './dom.ts';
+import { readButton } from './read.ts';
 import { newShelfForm, refreshToggles, shelfToggles } from './shelves.ts';
 import { attempt, closeAll, closeSheet, openSheet, toast } from './sheet.ts';
 
 const revision = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
 const splitNames = (text: string) => text.split(/\s*[、,，;；]\s*/).map((name) => name.trim()).filter(Boolean);
 const dateText = (time: number) => new Date(time).toLocaleDateString('ja-JP', { timeZone: 'UTC' });
-
-/** 「Kindle で読む」。押すまでは、どこにも通信しない */
-function readButton({ asin }: Item): HTMLElement {
-  const url = kindleUrl(asin);
-  if (url) return h('a', { class: 'button', href: url, target: '_blank', rel: 'noopener noreferrer' }, icon('book'), 'Kindle で読む');
-  const why = store.library === 'demo' ? 'デモ本のため Kindle は開きません（ご自身の Kindle.zip を取り込むと開けます）。' : 'この本には Kindle の番号（ASIN）が無いため、開けません。';
-  return h('button', { type: 'button', onclick: () => toast(why) }, icon('book'), 'Kindle で読む');
-}
 
 /** 1 冊の詳細。どの欄も、変えたその場で保存される。from は、書斎の棚から取り出した本。棚から表紙が飛んできて、読むほうへ進める */
 export function openDetail(id: string, from?: HTMLElement): void {

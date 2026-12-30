@@ -22,12 +22,13 @@ class El extends EventTarget {
   parent: El | null = null;
   rect = { left: 0, top: 0, width: 0, height: 0 };
   shown = 0;
+  text = '';
   constructor(tag = 'div') { super(); this.tag = tag; }
   get className() { return this.attrs.get('class') ?? ''; }
   get classList() { return { contains: (name: string) => this.className.split(' ').includes(name) }; }
   setAttribute(name: string, value: string) { this.attrs.set(name, value); }
   toggleAttribute(name: string, on: boolean) { on ? this.attrs.set(name, '') : this.attrs.delete(name); }
-  append(...nodes: (El | string)[]) { for (const node of nodes) if (node instanceof El) { node.parent = this; this.childNodes.push(node); } }
+  append(...nodes: (El | string)[]) { for (const node of nodes) if (node instanceof El) { node.parent = this; this.childNodes.push(node); } else this.text += node; }
   remove() { if (this.parent) this.parent.childNodes = this.parent.childNodes.filter((one) => one !== this); this.parent = null; }
   cloneNode() { return new El(this.tag); }
   closest(tag: string): El | null { return this.tag === tag ? this : this.parent?.closest(tag) ?? null; }
@@ -53,7 +54,7 @@ const plain = document.createElement.bind(document);
 let calm = false; // 動きを減らす設定
 let frozen = ''; // 動かせない擬似要素
 Object.assign(document, {
-  hidden: false, addEventListener() {}, fonts: { load: async () => [] },
+  hidden: false, addEventListener() {}, fonts: { load: async () => [] }, body: new El('body'), createElementNS: (_: string, tag: string) => new El(tag),
   createElement: (tag: string) => {
     const el = new El(tag);
     if (tag !== 'canvas') return el;
@@ -459,6 +460,23 @@ test('Kindle で開く先は、電子書籍の番号の本にだけある。デ�
   for (const id of ['', '9784000000017', '4000000012', 'T:書名', 'B0TEST001', 'B0TEST00012', 'b0test0001', 'B0TEST0001&x=1', 'B0TEST0001\n', '"><script>']) assert.equal(kindleUrl(id), '', JSON.stringify(id));
   await store.open('demo');
   assert.deepEqual([store.items.length, store.items.filter(({ asin: number }) => kindleUrl(number)).length], [112, 0]);
+});
+test('「Kindle で読む」は、番号のある本では新しいタブで開くリンク、デモの本では案内を出すだけのボタン', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { readButton } = await import('../src/ui/read.ts');
+  const made = (item: { asin: string }, look?: string) => readButton(item as Parameters<typeof readButton>[0], look) as unknown as El;
+  const link = made({ asin: 'B0TEST0001' }, 'primary cta');
+  assert.deepEqual([link.tag, link.text, ...['class', 'href', 'target', 'rel'].map((name) => link.attrs.get(name))], ['a', 'Kindle で読む', 'button primary cta', 'https://read.amazon.co.jp/?asin=B0TEST0001', '_blank', 'noopener noreferrer']);
+  const told = () => {
+    const button = made(store.items[0]!);
+    assert.deepEqual([button.tag, button.text, button.attrs.has('href')], ['button', 'Kindle で読む', false]);
+    button.dispatchEvent(new Event('click'));
+    return (document.body as unknown as El).childNodes.at(-1)!.childNodes.at(-1)!.childNodes[0]!.text;
+  };
+  await store.open('demo');
+  assert.equal(told(), 'デモ本のため Kindle は開きません（ご自身の Kindle.zip を取り込むと開けます）。');
+  await store.import({ books: [{ ...book(1), id: 'T:架空の本1:abc' }], notes: new Map(), shelves: [] });
+  assert.equal(told(), 'この本には Kindle の番号（ASIN）が無いため、開けません。');
 });
 test('番号の無い一覧から先に入れた本も、あとから Kindle.zip の番号が分かれば、Kindle で開ける', async () => {
   const listed = { ...book(1), id: 'T:架空の本1:abc', ndc: undefined };
