@@ -192,7 +192,10 @@ textarea { padding: 8px 12px; line-height: 1.6; resize: vertical; width: 100%; }
 /* 場所は tag.ts が決める。左下の札（cover-chip）と、上の知らせ（toasts）より手前に出す。押す操作は受けないので、下の部品の邪魔はしない */
 .tag { position: absolute; z-index: 41; display: grid; gap: 1px; width: max-content; max-width: min(290px, calc(100% - 16px)); overflow-wrap: anywhere; padding: 9px 14px; background: #f6edd8; color: #2a1e12; border-radius: 3px; box-shadow: 0 5px 16px rgb(0 0 0 / .45); pointer-events: none; font-size: 12px; line-height: 1.5; }
 .tag.long { max-width: min(540px, calc(100% - 16px)); }
+/* 書名は 6 行、著者名は 2 行まで。どれだけ長くても高さは 200px で止まり、横に持ったスマホでもページ数まで入る */
+.tag b, .tag b + span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 6; overflow: hidden; }
 .tag b { font: 600 14px/1.5 var(--book); }
+.tag b + span { -webkit-line-clamp: 2; }
 .empty p { font: 600 19px/1.6 var(--serif); }
 .empty, .loading { position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; gap: 14px; text-align: center; background: var(--bg); }
 

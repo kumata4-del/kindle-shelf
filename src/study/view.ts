@@ -295,7 +295,7 @@ export class StudyView {
     const item = this.items.find(({ id }) => id === book.dataset.id);
     if (!item) return;
     this.tag.replaceChildren(h('b', {}, item.title), h('span', {}, item.author), h('span', {}, item.pages ? pagesText(item) : 'ページ数 未取得（編集可）'));
-    this.tag.classList.toggle('long', item.title.length > 90); // 長い書名は、低い画面でも全文が入るように幅を広げる
+    this.tag.classList.toggle('long', item.title.length > 90); // 長い書名は、なるべく全文が入るように幅を広げる
     this.tag.hidden = false;
     this.tagged = book;
     this.settle();

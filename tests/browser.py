@@ -44,8 +44,9 @@ class Quiet(http.server.SimpleHTTPRequestHandler):
 
 # --- 合成の Kindle.zip。値はすべて架空
 def kindle_zip(numbers, stream=False, shelf=()):
-    """shelf は、番号の順の (書名, 売り場の名前)。無ければ「架空の本 n」と、5 つの売り場"""
+    """shelf は、番号の順の (書名, 売り場の名前, 著者)。著者は省ける。無ければ「架空の本 n」と、5 つの売り場"""
     asin, title = (lambda n: f'B0TEST{n:04}'), (lambda n: shelf[n][0] if shelf else f'架空の本 {n}')
+    author = lambda n: shelf[n][2] if shelf and len(shelf[n]) > 2 else f'架空 太郎{n % 7}'
     genres = ['Mystery, Thriller & Suspense', 'Business & Economics', '料理・グルメ', 'Science Fiction & Fantasy', 'Comics & Graphic Novels']
     index = lambda name: f'Kindle.UnifiedLibraryIndex/datasets/Kindle.UnifiedLibraryIndex.{name}/Kindle.UnifiedLibraryIndex.{name}.csv'
     entries = [(f'Digital.Content.Ownership/Digital.Content.Ownership.{n}.json', json.dumps({
@@ -53,7 +54,7 @@ def kindle_zip(numbers, stream=False, shelf=()):
         'resource': {'resourceType': 'KindleEBook', 'ASIN': asin(n), 'Product Name': title(n)}})) for n in numbers]
     entries.insert(len(entries) // 2, ('Kindle.Devices/Frustration Free Setup Credentials.csv', ('ssid,password\n' + SECRET + '\n') * 9))
     entries += [
-        (index('CustomerAuthorNameRelationship'), 'Product Name,ASIN,Author Name\r\n' + '\r\n'.join(f'{title(n)},{asin(n)},架空 太郎{n % 7}' for n in numbers)),
+        (index('CustomerAuthorNameRelationship'), 'Product Name,ASIN,Author Name\r\n' + '\r\n'.join(f'{title(n)},{asin(n)},{author(n)}' for n in numbers)),
         (index('CustomerGenres'), 'Product Name,ASIN,Genre\n' + '\n'.join(f'{title(n)},{asin(n)},"{shelf[n][1] if shelf else genres[n % 5]}"' for n in numbers)),
     ]
     out = io.BytesIO()
@@ -1740,9 +1741,9 @@ TAGS = """async () => {
       book.dispatchEvent(new PointerEvent('pointerover', { bubbles: true, pointerType: 'mouse' }));
       if (tag.hidden) { bad.push(`${book.ariaLabel.slice(0, 16)} 札が出ない`); continue; }
       const at = tag.getBoundingClientRect();
-      const out = [at.left < 0 && '左', at.right > study.clientWidth && '右', at.top < view.top && '上', at.bottom > innerHeight && '下', tag.scrollWidth > tag.clientWidth + 1 && '中の文字'].filter(Boolean);
+      const out = [at.left < 0 && '左', at.right > study.clientWidth && '右', at.top < view.top && '上', at.bottom > innerHeight && '下', (tag.scrollWidth > tag.clientWidth + 1 || tag.scrollHeight > tag.clientHeight + 1) && '中の文字'].filter(Boolean);
       tag.style.pointerEvents = 'auto';
-      for (const line of tag.children) { const text = document.createRange(); text.selectNodeContents(line); for (const one of text.getClientRects()) for (const x of [one.left + 2, one.right - 2]) { const hit = document.elementFromPoint(x, one.top + one.height / 2); if (hit && !tag.contains(hit)) out.push(`${hit.className} の下`); } }
+      for (const line of tag.children) { const text = document.createRange(); text.selectNodeContents(line); for (const one of text.getClientRects()) if (one.top + one.height / 2 < line.getBoundingClientRect().bottom) for (const x of [one.left + 2, one.right - 2]) { const hit = document.elementFromPoint(x, one.top + one.height / 2); if (hit && !tag.contains(hit)) out.push(`${hit.className} の下`); } }
       tag.style.pointerEvents = '';
       if (out.length) bad.push([book.ariaLabel.slice(0, 16), ...new Set(out)].join(' '));
     }
@@ -1864,9 +1865,9 @@ def takeout(tab):
     tab.close()
     # 続けて 2 回押す、途中で別の本を押す、途中で Esc、途中で画面を回す
     spot = lambda id: page.evaluate("(id) => { const at = document.querySelector(`.study [data-id=\"${id}\"]`).getBoundingClientRect(); return [at.left + at.width / 2, at.top + at.height * 0.6]; }", id)
-    title = lambda id: book(id).get_attribute('aria-label').split('、')[0]
+    shows = lambda id: book(id).get_attribute('aria-label').startswith(page.locator('dialog .book-title').text_content() + '、')  # 書名にも「、」が入る
     page.mouse.dblclick(*spot(one)); tab.rest(0.7)
-    tab.check(state() == landed and page.locator('dialog .book-title').text_content() == title(one), '続けて 2 回押しても、小窓は 1 つ', str(state()))
+    tab.check(state() == landed and shows(one), '続けて 2 回押しても、小窓は 1 つ', str(state()))
     page.keyboard.press('Escape'); tab.rest(0.1); tab.check(state() == clean, '1 回の Esc で閉じる', str(state()))
     # 書名を押しているあいだに表紙の色が届くと、背の中の字は入れ替わる
     at = book(one).locator('.spine-title').bounding_box(); page.mouse.move(at['x'] + at['width'] / 2, at['y'] + at['height'] / 2); page.mouse.down()
@@ -1874,17 +1875,17 @@ def takeout(tab):
     tab.check(state() == landed, '押しているあいだに背の字が入れ替わっても、本が開く', str(state())); page.keyboard.press('Escape'); tab.rest(0.1)
     [a, b] = [spot(one), spot(other)]
     page.mouse.click(*a); tab.rest(0.1); page.mouse.click(*b); tab.rest(0.7)
-    tab.check(state() == landed and page.locator('dialog .book-title').text_content() == title(one), '飛んでいるあいだに別の本を押しても、はじめの本の詳細が開く', str(state()))
+    tab.check(state() == landed and shows(one), '飛んでいるあいだに別の本を押しても、はじめの本の詳細が開く', str(state()))
     tab.close()
     for wait in (0, 0.05, 0.12, 0.2, 0.3, 0.38):
         page.mouse.click(*a); tab.rest(wait); page.keyboard.press('Escape'); tab.rest(0.03)
         tab.check(state() == clean and page.evaluate('document.activeElement.dataset.id') == one, f'{wait} 秒後に Esc: 何も残らず、本に戻る', str(state()))
     page.mouse.click(*a); page.keyboard.press('Escape'); page.mouse.click(*b); tab.rest(0.7)
-    tab.check(state() == landed and page.locator('dialog .book-title').text_content() == title(other), 'すぐ閉じて別の本を押すと、その本の詳細が開く', str(state()))
+    tab.check(state() == landed and shows(other), 'すぐ閉じて別の本を押すと、その本の詳細が開く', str(state()))
     tab.close()
     # 閉じた知らせが届く前に、次の本を開く
     page.evaluate("([one, other]) => { const book = (id) => document.querySelector(`.study [data-id=\"${id}\"]`); book(one).click(); document.querySelector('dialog').dispatchEvent(new Event('cancel', { cancelable: true })); book(other).focus(); book(other).click(); }", [one, other]); tab.rest(0.7)
-    tab.check(state() == landed and page.locator('dialog .book-title').text_content() == title(other), '閉じた直後に開いた本の詳細は、片付けられない', str(state()))
+    tab.check(state() == landed and shows(other), '閉じた直後に開いた本の詳細は、片付けられない', str(state()))
     page.keyboard.press('Escape'); tab.rest(0.1); tab.check(state() == clean, 'その詳細も、1 回の Esc で閉じる', str(state()))
     size = page.viewport_size
     page.mouse.click(*a); tab.rest(0.12); page.set_viewport_size({'width': size['height'], 'height': size['width']}); tab.rest(0.2)
@@ -1935,7 +1936,9 @@ def spines(tab):
     tab.cover = lambda code: None if code[-1] == '9' else b'\xff\xd8\xff' + b'\0' * 4000 if code.endswith('5') else shots[int(code[-4:])]
     words = ['夜明けの郵便局', '数式で読む街', '静かな革命の作り方', '猫と暮らす経済学', '海図のない旅', *LONG, 'はじめての統計と推論 第3版', '月曜日の魔法使い', '雨の日の台所', '百年後の地図帳']
     shops = ['Mystery, Thriller & Suspense', 'Business & Economics', '料理・グルメ', 'Comics & Graphic Novels']  # 図書館の分類を聞かずに棚が決まる売り場
-    raw, _ = kindle_zip(range(48), shelf=[(f'{words[n % 11]} {n}', shops[n % 4]) for n in range(48)])
+    shelf = [(f'{words[n % 11]} {n}', shops[n % 4]) for n in range(48)]
+    shelf[47] = ('日本語の題名' * 80, shops[3], '架空 太郎と仲間たち・' * 30)  # 480 字の書名と 330 字の著者名
+    raw, _ = kindle_zip(range(48), shelf=shelf)
     tab.drop([('Kindle.zip', raw)]); tab.toast('新着 48 冊を追加')
     page.locator('.study [data-id^=B0TEST]').first.wait_for()
     page.evaluate("window.first = [...document.querySelectorAll('.study .spine')]")
@@ -1959,6 +1962,7 @@ def spines(tab):
     tab.check(seen == 48 and not bad, '長い書名の差し札も画面に収まり、取り込みの知らせにも隠れない', f'{seen} 冊 {bad[:4]}')
     if tab.view != 'phone':
         page.evaluate("""() => [...document.querySelectorAll('.study .spine[aria-label^="架空の長い書名"]')].sort((a, b) => a.getBoundingClientRect().bottom - b.getBoundingClientRect().bottom)[0].dispatchEvent(new PointerEvent('pointerover', { bubbles: true, pointerType: 'mouse' }))"""); tab.shot('tag-long', 0.2)
+    huge = page.locator('.study [data-id=B0TEST0047]'); huge.scroll_into_view_if_needed(); huge.dispatch_event('pointerover', {'pointerType': 'mouse'}); tab.shot('tag-huge', 0.2); page.evaluate("document.querySelector('.study').scrollTop = 0")
     for theme in ('wood', 'nordic', 'night'): tab.pick('書斎のテーマ', theme); tab.shot(f'spines-{theme}', 0.6)
     # 取り出すと、背から表紙へ、色がつながる
     colour = lambda n: page.locator(f'.study [data-id=B0TEST{n:04}]').evaluate("(el) => [el.classList.contains('real'), el.style.getPropertyValue('--c')]")

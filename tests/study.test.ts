@@ -326,6 +326,7 @@ test('3D の棚を見ているあいだと、デモの本棚では、画面の�
 // --- 差し札
 test('差し札は、本が棚のどこにあっても、枠の中に収まる', () => {
   const frames = [{ width: 1425, height: 840 }, { width: 390, height: 730 }, { width: 844, height: 340 }, { width: 667, height: 310 }];
+  // 高さ 200 は、いちばん高い札（書名 6 行と著者名 2 行。style.css の .tag b）
   for (const frame of frames) for (const tag of [{ width: 120, height: 66 }, { width: Math.min(320, frame.width - 16), height: 150 }, { width: Math.min(560, frame.width - 16), height: 200 }]) {
     for (const width of [13, 84, 130]) for (let left = -width; left <= frame.width; left += 7) for (let top = -190; top <= frame.height; top += 23) {
       const at = placeTag({ left, top, width, height: 190 }, tag, frame);
